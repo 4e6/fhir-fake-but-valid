@@ -54,7 +54,7 @@ export interface SelectDeps {
 export async function selectBackend(deps: SelectDeps = {}): Promise<LlmBackend> {
   const env = deps.env ?? process.env;
   const choice = env.LLM_BACKEND ?? "auto";
-  if (choice === "api") throw new Error("LLM_BACKEND=api is not built yet. Use LLM_BACKEND=claude-code (needs the `claude` CLI, logged in).");
+  if (choice === "api") throw new Error("LLM_BACKEND=api is not supported. To use an API key, set FBV_ANTHROPIC_API_KEY; calls still go through the `claude` CLI.");
   if (choice !== "auto" && choice !== "claude-code") throw new Error(`Unknown LLM_BACKEND "${choice}": use claude-code or auto.`);
   const { claudeCodeBackend, probeClaude } = await import("./claudeCode.ts");
   if (!(await (deps.probeClaude ?? probeClaude)())) {

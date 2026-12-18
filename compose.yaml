@@ -1,11 +1,11 @@
 # The app, the HL7 validator and the sandbox. Aidbox runs from aidbox/docker-compose.yaml. How to start: README.md.
 # Run it from this folder: ${PWD} must be the project's, so that files have the same path inside and outside.
-name: fake-but-valid
+name: fhir-fake-but-valid
 services:
   # Holds the network that the app and the validator share, so the validator can stay on 127.0.0.1, reachable only for the
   # app. A container of its own, so that restarting either of them doesn't cut off the other.
   network:
-    image: fake-but-valid-app
+    image: fhir-fake-but-valid-app
     pull_policy: never
     command: ["sleep", "infinity"]
     init: true
@@ -18,7 +18,7 @@ services:
 
   app:
     build: { context: ., target: app }
-    image: fake-but-valid-app
+    image: fhir-fake-but-valid-app
     init: true
     restart: unless-stopped
     depends_on: [validator, sandbox]
@@ -42,7 +42,7 @@ services:
 
   validator:
     build: { context: ., target: validator }
-    image: fake-but-valid-validator
+    image: fhir-fake-but-valid-validator
     network_mode: service:network
     init: true
     restart: unless-stopped
@@ -54,7 +54,7 @@ services:
 
   # Runs code written by Claude or an agent: no network, no secrets, no project folders, nothing writable for that code.
   sandbox:
-    image: fake-but-valid-app
+    image: fhir-fake-but-valid-app
     pull_policy: never
     command: ["bun", "run", "src/sandboxServer.ts"]
     init: true

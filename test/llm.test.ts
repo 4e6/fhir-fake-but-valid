@@ -118,6 +118,6 @@ describe("selectBackend", () => {
   });
   test("fails clearly without claude, and for api", async () => {
     await expect(selectBackend({ env: {}, probeClaude: async () => false })).rejects.toThrow(/claude/);
-    await expect(selectBackend({ env: { LLM_BACKEND: "api" } })).rejects.toThrow(/not built/);
+    await expect(selectBackend({ env: { LLM_BACKEND: "api" } })).rejects.toThrow(/not supported/);
   });
 });

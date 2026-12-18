@@ -1,5 +1,7 @@
 {
-  "name": "fake-but-valid",
+  "name": "fhir-fake-but-valid",
+  "description": "Synthetic test patients for any FHIR IG, checked by the HL7 validator and repaired by Claude",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +12,6 @@
     "validator": "java -jar tools/validator_cli.jar server 8099 -version 4.0.1 -ig hl7.fhir.us.core#9.0.0 -ig scenarios/chile/ig -tx https://tx.health-samurai.io/fhir"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.22.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.7"
   },

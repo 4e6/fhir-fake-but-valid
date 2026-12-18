@@ -135,7 +135,7 @@ async function checkClaude(runsDir: string): Promise<Finding> {
   catch { return { state: "down", detail: "Claude Code isn't installed", fix: "Install Claude Code, then run: claude auth login" }; }
   const text = await new Response(proc.stdout).text();
   let status: Json;
-  // The answer also holds the account's email; only the login state and plan are used, because this page gets projected.
+  // The answer also holds the account's email; only the login state is used: the page may be shown to others.
   try { status = JSON.parse(text); } catch { return { state: "warn", detail: "Couldn't read the login status", fix: "Run: claude auth status" }; }
   return claudeFinding(status, lastClaudeCall(runsDir), ownCredential(process.env));
 }

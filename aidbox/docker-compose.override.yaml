@@ -1,0 +1,6 @@
+# Docker Compose adds this to the docker-compose.yaml you download from https://aidbox.app/runme (see README.md).
+services:
+  aidbox:
+    environment:
+      BOX_BOOTSTRAP_FHIR_PACKAGES: hl7.fhir.r4.core#4.0.1:hl7.fhir.us.core#9.0.0
+      BOX_FHIR_VALIDATION_SKIP_REFERENCE: "true"

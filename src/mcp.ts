@@ -129,7 +129,7 @@ function buildServer(api: McpApi) {
     const pop = once(await askText("population-user.md", sc)), build = once(await builderPrompt(sc));
     const doc = [
       `# Writing generators for ${sc.config.title}`,
-      "You write two functions, each as a JavaScript module. They run in a sandbox; the app calls no LLM.",
+      "You write two functions, each as a JavaScript module. They must not use the network, the environment or files; the app calls no LLM.",
       `## Patient description\n${sc.text}`, `## IG guide\n${sc.systemPrompt}`,
       `## Record schema (JSON Schema, one patient)\n${JSON.stringify(sketchSchemaText(sc), null, 1)}`,
       `## Palette (the only codes you may use)\n${JSON.stringify(sc.palette, null, 1)}`,

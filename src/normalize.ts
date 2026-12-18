@@ -7,7 +7,7 @@ const EXAMPLE_SYSTEM = /example\.(org|com)/i;
 
 const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 
-/** Deterministic fixes after every LLM output (plan §6.5). Pure; a second pass over its own output yields no fixes. */
+/** Deterministic fixes after every LLM output. Pure; a second pass over its own output yields no fixes. */
 export function normalize(input: Bundle, scenario: ScenarioConfig): { bundle: Bundle; fixes: string[] } {
   const bundle: Bundle = structuredClone(input) ?? ({} as Bundle);
   const fixes: string[] = [];

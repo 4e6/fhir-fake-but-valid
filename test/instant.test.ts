@@ -85,6 +85,7 @@ describe("instant mode", () => {
   test("the saved pair is the repaired builder when one repair clears the 50", async () => {
     const r = await run({ rawErrs: (id) => (id > "p10" ? 2 : 0), repairErrs: () => 0 });
     expect(r.saves).toEqual([{ population: "pop0", builder: "v1" }]);
+    expect(r.events.filter((e) => e.type === "note").at(-1)).toMatchObject({ text: expect.stringContaining("fixed and saved") });
   });
 
   test("problems with the patient module go back to Claude, at most twice", async () => {

@@ -472,7 +472,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
      */
     async function saveIfSound(code: string, reused: boolean) {
       if (aborted || failReason || !cohortCode || (reused && !cohortRepaired)) return;
-      // A reused pair that gets here needed a repair, so the saved one is known to be faulty: it must not be reused as it is.
+      // A reused pair that gets here needed a repair, so the saved one is faulty: drop it and have it written again. When Claude can't be reached (the catch below) it stays, as better than nothing.
       const reject = async (why: string) => {
         if (reused) await deps.forgetGenerator(scenario);
         log.emit({ type: "note", text: `The generator wasn't saved: ${why}. The next run will write it again.` });
@@ -492,6 +492,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       try {
         if (failed) return await reject(`${failed} of ${sketches.length} patients in this run failed`);
         let failures = await sound(code);
+        const fixed = failures.length > 0;
         if (failures.length) {
           const round = cohortVersion + 1;
           log.emit({ type: "note", text: `This run's patients are done. A check on 50 new ones found errors in ${failures.length}, so Claude is fixing the generator before it is saved.` });
@@ -508,6 +509,8 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         }
         if (failures.length) return await reject(`it still had errors on ${failures.length} of 50 new patients`);
         await deps.saveGenerator(scenario, { population, builder: code });
+        // Replaces the note above, which would otherwise stay on the page.
+        if (fixed) log.emit({ type: "note", text: "The generator was fixed and saved. Later runs will reuse it." });
       } catch (e) {
         log.emit({ type: "note", text: `The generator wasn't saved: ${msg(e)}` });
       }

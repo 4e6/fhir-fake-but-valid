@@ -26,8 +26,8 @@
   #count.bad { color:var(--bad); } #count.good { color:var(--good); } #count.none { color:var(--mute); }
   .heroLabel { font-size:26px; font-weight:600; } .heroSub { color:var(--mute); }
   svg#chart { width:360px; height:140px; margin-left:auto; }
-  .grid { display:grid; grid-template-columns: 220px repeat(5, 110px) 1fr; align-items:center; column-gap:6px; }
-  .head { font-size:15px; color:var(--mute); font-weight:600; padding:8px 0; border-bottom:2px solid var(--line); line-height:1.2; }
+  .grid { display:grid; grid-template-columns: 220px repeat(5, 110px) 1fr; align-items:stretch; column-gap:0; }
+  .head { font-size:15px; color:var(--mute); font-weight:600; padding:8px 10px 8px 0; border-bottom:2px solid var(--line); line-height:1.2; display:flex; align-items:flex-end; }
   .cell { padding:8px 0; border-bottom:1px solid var(--line); min-height:56px; display:flex; align-items:center; }
   .pname { font-weight:600; } .pid { color:var(--mute); font-size:15px; margin-left:6px; }
   .dot { width:46px; height:46px; display:inline-flex; align-items:center; justify-content:center; font-weight:700; font-size:20px; margin:0 auto; }
@@ -170,14 +170,14 @@ function renderChart(tot) {
   const pts = tot.map((v, i) => [i, v]).filter((x) => x[1] !== null);
   if (pts.length < 1) return;
   const max = Math.max(1, ...pts.map((x) => x[1]));
-  const X = (i) => 20 + i * 80, Y = (v) => 110 - (v / max) * 90;
+  const X = (i) => 20 + i * 80, Y = (v) => 110 - (v / max) * 80;
   const ns = "http://www.w3.org/2000/svg";
   const mk = (t, a) => { const n = document.createElementNS(ns, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
   svg.appendChild(mk("line", { x1: 10, y1: 110, x2: 350, y2: 110, stroke: "#dedcd5", "stroke-width": 2 }));
   svg.appendChild(mk("polyline", { points: pts.map((x) => X(x[0]) + "," + Y(x[1])).join(" "), fill: "none", stroke: "#0b5cad", "stroke-width": 4 }));
   for (const [i, v] of pts) {
     svg.appendChild(mk("circle", { cx: X(i), cy: Y(v), r: 6, fill: "#0b5cad" }));
-    const t = mk("text", { x: X(i), y: Y(v) - 12, "text-anchor": "middle", "font-size": 16, "font-weight": 700, fill: "#1c1c1a" });
+    const t = mk("text", { x: X(i), y: Y(v) - 11, "text-anchor": "middle", "font-size": 16, "font-weight": 700, fill: "#1c1c1a" });
     t.textContent = String(v); svg.appendChild(t);
   }
   ["raw", "r0", "r1", "r2", "r3"].forEach((s, i) => {
@@ -193,7 +193,7 @@ function render() {
   setCount(now);
   const rawTot = tot[0];
   $("heroSub").textContent = now === null ? "no validation yet"
-    : (rawTot !== null ? "raw LLM output: " + rawTot + "   now: " + now : "now: " + now) + "   (" + state.patients.size + " patients)";
+    : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + state.patients.size + " patients)";
   $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + (state.mode === "memory" ? "LLM from memory" : "with IG guide") + "  |  backend: " + state.backend : "";
 
   const grid = $("grid");
@@ -221,7 +221,7 @@ function render() {
       if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage ? q.stage + ": " : "") + q.reason));
       if (q.link) {
         const a = el("a", "", "Open in Aidbox"); a.href = q.link; a.target = "_blank"; a.rel = "noopener";
-        sc.appendChild(document.createTextNode("  ")); sc.appendChild(a);
+        a.style.marginLeft = "18px"; sc.appendChild(a);
       }
       grid.appendChild(sc);
     }

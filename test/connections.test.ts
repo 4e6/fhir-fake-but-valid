@@ -16,7 +16,7 @@ test("Claude: logged out is down, a recent failed call is a warning, an old one 
   const limited = claudeFinding({ loggedIn: true, subscriptionType: "pro", email: "a@b.c" }, { at: now - 120_000, error: "You've hit your 5-hour limit" }, now);
   expect(limited.state).toBe("warn");
   expect(limited.detail).toContain("2 min ago, failed: You've hit your 5-hour limit");
-  expect(limited.detail).not.toContain("a@b.c");
+  expect(limited.detail).not.toMatch(/a@b\.c|pro\b/); // the page is shown to others: no email, no plan
   expect(claudeFinding({ loggedIn: true }, { at: now - 6 * 3600_000, error: "x" }, now).state).toBe("ok");
 });
 

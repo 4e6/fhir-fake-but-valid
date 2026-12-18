@@ -110,12 +110,11 @@ const USAGE_WINDOW_MS = 5 * 3600_000;
 
 export function claudeFinding(status: Json, last: { at: number; error?: string } | undefined, now = Date.now()): Finding {
   if (!status?.loggedIn) return { state: "down", detail: "Not logged in", fix: "Run: claude auth login" };
-  const plan = status.subscriptionType ? ` (${status.subscriptionType} plan)` : "";
   if (last?.error && now - last.at < USAGE_WINDOW_MS) {
     const min = Math.max(0, Math.round((now - last.at) / 60_000));
-    return { state: "warn", detail: `Logged in${plan}, but the last call, ${min} min ago, failed: ${last.error}`, fix: "If it's a usage limit, wait until it resets. This clears after the next successful call." };
+    return { state: "warn", detail: `Logged in, but the last call, ${min} min ago, failed: ${last.error}`, fix: "If it's a usage limit, wait until it resets. This clears after the next successful call." };
   }
-  return { state: "ok", detail: `Logged in${plan}${last && !last.error ? "; the last call worked" : ""}` };
+  return { state: "ok", detail: `Logged in${last && !last.error ? "; the last call worked" : ""}` };
 }
 
 async function checkClaude(runsDir: string): Promise<Finding> {

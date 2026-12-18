@@ -372,6 +372,20 @@ function attach(runId, live) {
 
 function setRunning(on) { $("run").disabled = on; }
 
+let seenRun = null, followed = false; // newest run this page knows about
+async function followRuns() {
+  let r; try { r = await (await fetch("/api/runs")).json(); } catch { return; }
+  const id = r.active || r.latest;
+  if (!followed) { followed = true; seenRun = id; return; } // init() shows the first one
+  if (!id || id === seenRun) return;
+  seenRun = id;
+  if (id === state.runId) return;                            // started from this page
+  $("igPanel").open = false;
+  banner("");
+  attach(id, id === r.active);
+  refreshPast();
+}
+
 async function refreshPast() {
   try {
     const r = await (await fetch("/api/runs")).json();
@@ -533,7 +547,12 @@ async function init() {
   await refreshScenarios();
   refreshIgs().then(() => { if (igJob) $("igPanel").open = true; });
   const r = await refreshPast();
-  if (r) { const id = r.active || r.latest || (r.runs[0] && r.runs[0].id); if (id) attach(id, id === r.active); }
+  if (r) {
+    const known = (id) => r.runs.some((x) => x.id === id) ? id : null;
+    const id = r.active || known(r.latest) || (r.runs[0] && r.runs[0].id);
+    if (id) attach(id, id === r.active);
+  }
+  await followRuns(); setInterval(followRuns, 1500);
 }
 
 $("run").onclick = async () => {
@@ -543,9 +562,10 @@ $("run").onclick = async () => {
     body: JSON.stringify({ scenario: $("scenario").value, mode: $("mode").value, n }) }).catch(() => null);
   if (!res) return banner("Cannot reach the server.", "");
   const body = await res.json().catch(() => ({}));
-  if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId, true); }
+  if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); seenRun = body.runId; return attach(body.runId, true); }
   if (!res.ok) return banner(body.error || "Could not start the run.", "");
   $("igPanel").open = false; // make room for the results
+  seenRun = body.runId;
   attach(body.runId, true);
 };
 $("past").onchange = (ev) => { banner(""); if (ev.target.value) attach(ev.target.value); };

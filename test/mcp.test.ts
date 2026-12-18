@@ -75,6 +75,22 @@ describe("mcp", () => {
     expect((await call("list_igs")).json().scenarios.map((s: any) => s.scenario)).toContain("diabetes");
   });
 
+  test("the page's own address works for an agent too, and still serves the page to a browser", async () => {
+    const c = new Client({ name: "root", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(base + "/")));
+    expect((await c.listTools()).tools).toHaveLength(9);
+    await c.close();
+    expect((await fetch(base + "/", { headers: { accept: "text/event-stream" } })).status).toBe(405);
+    expect((await fetch(base + "/", { method: "POST", headers: { origin: "http://evil.example", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
+    for (const accept of ["text/html,*/*", "*/*", "text/html, text/event-stream"]) {
+      const page = await fetch(base + "/", { headers: { accept } });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("Connect your agent");
+    }
+    const txt = await (await fetch(base + "/llms.txt")).text();
+    expect(txt).toContain(`claude mcp add --transport http fake-but-valid ${base}/mcp`);
+  });
+
   test("save_generator: refuses bad code and bad names, never overwrites, edits must match once", async () => {
     expect(await save("Bad Name")).toMatchObject({ error: true });
     expect(await save("../x")).toMatchObject({ error: true });

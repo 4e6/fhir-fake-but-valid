@@ -85,6 +85,13 @@
   .controls .how { flex:0 1 385px; }
   .controls .past { flex:0 1 200px; margin-left:auto; }
   #conns, #igPanel { margin-top:10px; }
+  #agentPanel { margin-top:10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  #agentPanel > summary { padding:9px 14px; cursor:pointer; color:var(--accent); font-weight:600; font-size:17px; }
+  #agentBody { padding:0 14px 12px; font-size:18px; }
+  #agentBody p { margin:8px 0; }
+  .cmd { display:flex; gap:12px; align-items:center; }
+  .cmd code { flex:1; min-width:0; overflow-x:auto; white-space:nowrap; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+  .cmd button { font-size:18px; padding:8px 16px; }
   .hero { align-items:center; gap:28px; margin:8px 0; }
   #count { font-size:130px; }
   .heroSub { font-size:22px; }
@@ -144,6 +151,16 @@
       </div>
       <div class="igRow" id="igMineRow" hidden><label for="igMine">Your IGs</label><select id="igMine"></select></div>
       <div id="igCard" hidden></div>
+    </div>
+  </details>
+
+  <details id="agentPanel">
+    <summary>Connect your agent (MCP)</summary>
+    <div id="agentBody">
+      <p>Let your own coding agent make and analyze patients. Its runs show up on this page. For Claude Code, run this in your project's folder, then start a new session:</p>
+      <div class="cmd"><code id="agentCmd">claude mcp add --transport http fake-but-valid http://localhost:3000/mcp</code><button id="agentCopy">Copy</button></div>
+      <p>Any other agent: add an MCP server with the address <code id="agentUrl">http://localhost:3000/mcp</code> (Streamable HTTP, no login). It works only on this computer.</p>
+      <p>Then ask, for example: &ldquo;Start from the default diabetes generator and make 20 patients where 60% develop kidney disease. What is their average eGFR?&rdquo;</p>
     </div>
   </details>
 
@@ -421,7 +438,7 @@ async function followRuns() {
   if (!id || id === seenRun) return;
   seenRun = id;
   if (id === state.runId) return;                            // started from this page
-  $("igPanel").open = false;
+  $("igPanel").open = $("agentPanel").open = false;
   banner("");
   attach(id, id === r.active);
   refreshPast();
@@ -596,6 +613,16 @@ async function init() {
   await followRuns(); setInterval(followRuns, 1500);
 }
 
+// The address this page was opened at, so it's right on another port too.
+$("agentUrl").textContent = location.origin + "/mcp";
+$("agentCmd").textContent = "claude mcp add --transport http fake-but-valid " + location.origin + "/mcp";
+$("agentCopy").onclick = async () => {
+  const b = $("agentCopy");
+  try { await navigator.clipboard.writeText($("agentCmd").textContent); b.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren($("agentCmd")); b.textContent = "Press Cmd+C"; } // no clipboard access: select it instead
+  setTimeout(() => { b.textContent = "Copy"; }, 2000);
+};
+
 $("run").onclick = async () => {
   banner("");
   const n = Number($("n").value);
@@ -605,7 +632,7 @@ $("run").onclick = async () => {
   const body = await res.json().catch(() => ({}));
   if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); seenRun = body.runId; return attach(body.runId, true); }
   if (!res.ok) return banner(body.error || "Could not start the run.", "");
-  $("igPanel").open = false; // make room for the results
+  $("igPanel").open = $("agentPanel").open = false; // make room for the results
   seenRun = body.runId;
   attach(body.runId, true);
 };

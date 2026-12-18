@@ -21,6 +21,26 @@ export interface ServerOpts {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 
+/** For an agent that is told "add the MCP server at this address" and looks around. */
+const llmsTxt = (origin: string) => `# Fake but Valid
+
+> Makes synthetic FHIR patients that pass an implementation guide's validator. It runs on this computer and has an MCP server, so your agent can load IGs, write and run patient generators, and analyze the results.
+
+## Connect over MCP
+
+- Address: ${origin}/mcp
+- Transport: Streamable HTTP, POST only, no sessions
+- Authentication: none (it accepts local connections only)
+- Claude Code: \`claude mcp add --transport http fake-but-valid ${origin}/mcp\`
+- Clients with a JSON file, usually: \`{"mcpServers": {"fake-but-valid": {"type": "http", "url": "${origin}/mcp"}}}\`
+
+The tools may only appear after the client reconnects or a new session starts. Then call list_igs first.
+
+## For people
+
+- [Web page](${origin}/): start runs and watch them, including the ones your agent starts
+`;
+
 export function createServer(opts: ServerOpts = {}) {
   const runsDir = opts.runsDir ?? config.runsDir;
   const live = new Map<string, RunLog>(); // runs started by this process
@@ -136,7 +156,14 @@ export function createServer(opts: ServerOpts = {}) {
       const host = req.headers.get("host");
       if (host !== `127.0.0.1:${srv.port}` && host !== `localhost:${srv.port}`) return json({ error: "bad host" }, 403);
 
-      if (req.method === "GET" && (path === "/" || path === "/index.html")) {
+      // People hand their agent the page's address, so "/" speaks MCP too: every POST, and the event-stream GET some clients try.
+      const accept = req.headers.get("accept") ?? "";
+      const mcp = path === "/mcp" || (path === "/" && (req.method === "POST" || (req.method === "GET" && accept.includes("text/event-stream") && !accept.includes("text/html"))));
+
+      if (req.method === "GET" && path === "/llms.txt") {
+        return new Response(llmsTxt(url.origin), { headers: { "content-type": "text/plain; charset=utf-8" } });
+      }
+      if (!mcp && req.method === "GET" && (path === "/" || path === "/index.html")) {
         return new Response(Bun.file(join(ROOT, "public", "index.html")), { headers: { "content-type": "text/html; charset=utf-8" } });
       }
       if (req.method === "GET" && path === "/api/connections") return json(await connections());
@@ -167,7 +194,7 @@ export function createServer(opts: ServerOpts = {}) {
         return json({ runId: run.runId }, 201);
       }
 
-      if (path === "/mcp") {
+      if (mcp) {
         // The user's agent talks to us here. Same checks as the page's POSTs: a web page must not be able to drive it.
         if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
         if (req.method !== "POST") return new Response("This server is stateless: send POST requests", { status: 405, headers: { allow: "POST" } });

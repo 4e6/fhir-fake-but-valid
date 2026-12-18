@@ -55,7 +55,7 @@ bun run src/cli.ts run --scenario <id> --n 5 --mode code
 
 ### Drive it from your own agent (MCP)
 
-The server also speaks MCP at `http://localhost:3000/mcp` (Streamable HTTP, no sessions, no authentication: local use only). Your agent loads an IG, writes the two generator functions, runs them and analyzes the patients with its own tools. This app makes **no Claude call** in that loop (only `prepare_ig` uses the app's own Claude).
+The server also speaks MCP at `http://localhost:3000/mcp` (the plain `http://localhost:3000/` works too, the page has the command under "Connect your agent", and `/llms.txt` tells an agent the same; Streamable HTTP, no sessions, no authentication: local use only). Your agent loads an IG, writes the two generator functions, runs them and analyzes the patients with its own tools. This app makes **no Claude call** in that loop (only `prepare_ig` uses the app's own Claude).
 
 ```sh
 claude mcp add --transport http fake-but-valid http://localhost:3000/mcp

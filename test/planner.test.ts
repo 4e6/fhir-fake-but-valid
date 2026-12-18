@@ -94,3 +94,14 @@ test("checkCompleteness: a bundle that lost a planned resource is an error", asy
   expect(checkCompleteness(s, sketch, of("Patient", "Condition", "Observation")).map((i) => i.messageId)).toEqual(["LOCAL_incomplete"]);
   expect(checkCompleteness(s, sketch, of())).toHaveLength(3);
 });
+
+test("diabetes patients get unique record numbers", async () => {
+  const { loadScenario } = await import("../src/scenarios.ts");
+  const s = await loadScenario("diabetes");
+  const person = (given: string) => ({ id: "x", given, family: "B", sex: "male", birthDate: "1970-01-01", city: "C", state: "IL", conditions: [], labs: [], story: "" });
+  const backend: any = { name: "claude-code", complete: async () => ({ text: "", json: { patients: [person("A"), person("C")] }, stopReason: "tool_use", usage: {} }) };
+  const out: any[] = [];
+  for await (const c of planPatients(backend, s, 2)) out.push(...c);
+  expect(out[0].mrn).toMatch(/^MRN-\d{8}$/);
+  expect(out[0].mrn).not.toBe(out[1].mrn);
+});

@@ -35,7 +35,12 @@ export async function* planPatients(backend: LlmBackend, scenario: Scenario, n: 
   while (done < n) {
     const count = Math.min(size, n - done);
     const chunk = await planChunk(backend, scenario, count, done + 1, n, used);
-    const out = chunk.map((sk, i) => ({ ...sk, id: `p${String(done + i + 1).padStart(Math.max(2, String(n).length), "0")}` }));
+    const out = chunk.map((sk, i) => ({
+      ...sk,
+      id: `p${String(done + i + 1).padStart(Math.max(2, String(n).length), "0")}`,
+      // Record numbers come from here: patients are drafted separately, so the LLM can't keep them unique. Chile has the RUN.
+      ...("run" in sk ? {} : { mrn: `MRN-${String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1e8).padStart(8, "0")}` }),
+    }));
     for (const sk of out) used.push(`${sk.given} ${sk.family}`);
     done += out.length;
     yield out;

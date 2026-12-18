@@ -321,7 +321,7 @@ $("run").onclick = async () => {
   if (!res.ok) return banner(body.error || "Could not start the run.", "");
   attach(body.runId, true);
 };
-$("past").onchange = (ev) => { if (ev.target.value) attach(ev.target.value); };
+$("past").onchange = (ev) => { banner(""); if (ev.target.value) attach(ev.target.value); };
 init();
 </script>
 </body>

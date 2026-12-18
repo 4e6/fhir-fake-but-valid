@@ -16,7 +16,7 @@ You turn one patient sketch into a synthetic FHIR R4 (4.0.1) **transaction Bundl
 7. No narrative (`text`) on any resource.
 
 ## Patient
-- `identifier`: one entry with `system` `urn:oid:2.16.840.1.113883.19.5` and a `value` like `MRN-004821`. No SSN. Never `example.org` or `example.com`.
+- `identifier`: one entry with `system` `urn:oid:2.16.840.1.113883.19.5` and `value` = the sketch's `mrn`, copied exactly. No SSN. Never `example.org` or `example.com`.
 - `name`: one entry with `use` `official`, `family`, `given` (array).
 - `gender`: the sketch's sex (`male` or `female`). `birthDate`.
 - `telecom`: one entry with `system` `phone` (never `mobile`; that is a `use`), a `value` like `555-201-3344`, and `use` `mobile` or `home`.

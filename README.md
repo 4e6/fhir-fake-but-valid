@@ -28,9 +28,9 @@ bun test                                 # NET=1 bun test also calls the validat
 ```
 
 **First draft** (`--mode`, or the second dropdown on the page):
-- `code` (fastest): the LLM plans the patients and writes one function that builds every Bundle; an error is fixed in the function, for everyone at once. 50 diabetes patients took 63 s and about $1, against 20 minutes and about $11 in `guided` mode. Up to 500 patients. The function is saved as `builder.v<k>.mjs` in the run folder. It runs in a separate process with no environment and a time limit; on macOS also without network, file writes, other processes or your home folder. **On other systems it isn't sandboxed.**
+- `code` (page default, fastest): the LLM plans the patients and writes one function that builds every Bundle; an error is fixed in the function, for everyone at once. 50 diabetes patients took 63 s and about $1, against 20 minutes and about $11 in `guided` mode. Up to 500 patients. The function is saved as `builder.v<k>.mjs` in the run folder. It runs in a separate process with no environment and a time limit; on macOS also without network, file writes, other processes or your home folder. **On other systems it isn't sandboxed.**
 - `guided` (CLI default): the prompt holds the IG guide and codes verified on the terminology server. Drafts are usually valid first time.
-- `memory` (page default): the LLM gets only the profile URLs, so you see what it knows by itself. Repairs always get the guide.
+- `memory`: the LLM gets only the profile URLs, so you see what it knows by itself. Repairs always get the guide.
 
 Error counts shown are distinct rule violations per resource; a patient loads only at 0 errors of any kind, with the planned number of Patients, Conditions and Observations. Each run keeps its plan, every round's bundle and issues, and `summary.json` in `runs/<id>/`.
 

@@ -15,6 +15,7 @@ export const config = {
   maxRepairs: 3,
   planChunk: 10,
   llmTimeoutMs: 10 * 60_000,
+  serviceTimeoutMs: 120_000,
   validatorUrl: process.env.VALIDATOR_URL ?? "http://localhost:8099",
   txUrl: process.env.TX_URL ?? "https://tx.health-samurai.io/fhir",
   aidboxUrl: process.env.AIDBOX_URL ?? "http://localhost:8080",

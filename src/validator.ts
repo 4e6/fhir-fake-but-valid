@@ -14,11 +14,14 @@ export function parseOutcome(oo: Json): ValidationIssue[] {
     const valueKey = ext && Object.keys(ext).find((k) => k.startsWith("value"));
     const expression = String(i.expression?.[0] ?? "").replace(/\/\*[^*]*\*\//g, "");
     const entry = /^Bundle\.entry\[(\d+)\]/.exec(expression);
+    const messageId = String((valueKey && ext[valueKey]) || i.code || "unknown");
+    // The jar only warns when a profile's IG isn't loaded; without the profile nothing was checked, so that's an error here.
+    const unknownProfile = messageId.startsWith("VALIDATION_VAL_PROFILE_UNKNOWN");
     return {
-      severity: SEVERITIES.includes(i.severity) ? i.severity : "error",
+      severity: unknownProfile || !SEVERITIES.includes(i.severity) ? "error" : i.severity,
       message: i.details?.text ?? i.diagnostics ?? "",
       expression,
-      messageId: String((valueKey && ext[valueKey]) || i.code || "unknown"),
+      messageId,
       ...(entry ? { entryIndex: Number(entry[1]) } : {}),
     };
   });
@@ -31,11 +34,12 @@ export async function validateBundle(bundle: Bundle): Promise<ValidationIssue[]>
       method: "POST",
       headers: { "Content-Type": "application/fhir+json", Accept: "application/fhir+json" },
       body: JSON.stringify(bundle),
+      signal: AbortSignal.timeout(config.serviceTimeoutMs),
     });
     oo = await res.json();
   } catch (e) {
     throw new ValidatorUnavailableError(
-      `Validator at ${config.validatorUrl} is unreachable (${(e as Error).message}). Start it with: bun run validator`,
+      `Validator at ${config.validatorUrl} is unreachable or not answering (${(e as Error).message}). Start it with: bun run validator`,
     );
   }
   if (oo?.resourceType !== "OperationOutcome") {

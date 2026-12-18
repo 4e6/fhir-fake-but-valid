@@ -36,6 +36,7 @@ async function call(method: string, path: string, body?: Json): Promise<Response
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(config.serviceTimeoutMs),
     });
   } catch (e) {
     throw down(e);
@@ -45,7 +46,7 @@ async function call(method: string, path: string, body?: Json): Promise<Response
 export async function checkAidbox(): Promise<void> {
   let res: Response;
   try {
-    res = await fetch(`${config.aidboxUrl}/health`);
+    res = await fetch(`${config.aidboxUrl}/health`, { signal: AbortSignal.timeout(5000) });
   } catch (e) {
     throw down(e);
   }

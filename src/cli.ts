@@ -69,19 +69,25 @@ function cell(n: number | undefined): string {
   return n === 0 ? green(s) : red(s);
 }
 
-export function renderTable(rows: Map<string, Row>, header: string[]): string[] {
+export function renderTable(rows: Map<string, Row>, header: string[], size?: { columns: number; rows: number }): string[] {
   const lines = [...header];
   const stages = ["raw", "r0", "r1", "r2", "r3"];
   lines.push(dim(`${"id".padEnd(5)}${"name".padEnd(26)}${stages.map((s) => s.padStart(4)).join("")}  status`));
   let total: number | undefined, lo = 0, fa = 0;
+  // Redrawing only works while the table fits the terminal: hide finished rows first, then whatever is still too much.
+  const room = size ? Math.max(1, size.rows - header.length - 4) : Infinity;
+  const visible = new Set([...rows].sort((a, b) => Number(a[1].status === "loaded") - Number(b[1].status === "loaded")).slice(0, room).map(([id]) => id));
+  const reasonWidth = size ? Math.max(0, size.columns - 66) : 80;
   for (const [id, r] of rows) {
     const known = Object.values(r.stages);
     if (known.length) total = (total ?? 0) + (r.stages[stages.filter((s) => s in r.stages).pop()!] ?? 0);
     if (r.status === "loaded") lo++;
     if (r.status === "failed") fa++;
+    if (!visible.has(id)) continue;
     const st = r.status === "loaded" ? green("loaded") : r.status === "failed" ? red("FAILED") : dim(r.status);
-    lines.push(`${id.padEnd(5)}${r.name.slice(0, 24).padEnd(26)}${stages.map((s) => cell(r.stages[s])).join(" ")}  ${st}${r.reason ? dim("  " + r.reason.slice(0, 80)) : ""}`);
+    lines.push(`${id.padEnd(5)}${r.name.slice(0, 24).padEnd(26)}${stages.map((s) => cell(r.stages[s])).join(" ")}  ${st}${r.reason ? dim("  " + r.reason.replace(/\s+/g, " ").slice(0, reasonWidth)) : ""}`);
   }
+  if (visible.size < rows.size) lines.push(dim(`… ${rows.size - visible.size} more`));
   lines.push(bold(`errors now: ${total === undefined ? "-" : total}   loaded ${lo}   failed ${fa}   of ${rows.size} planned`));
   return lines;
 }
@@ -104,9 +110,10 @@ async function cmdRun(args: string[]): Promise<number> {
   const header: string[] = [];
   let drawn = 0;
   const draw = () => {
-    const lines = renderTable(rows, header);
+    const width = process.stdout.columns || 80;
+    const lines = renderTable(rows, header.map((h) => h.length > width ? dim(h.replace(/\x1b\[\d+m/g, "").slice(0, width - 1)) : h), { columns: width, rows: process.stdout.rows || 24 });
     if (drawn) process.stdout.write(`\x1b[${drawn}A`);
-    process.stdout.write(lines.map((l) => `\x1b[2K${l}`).join("\n") + "\n");
+    process.stdout.write(lines.map((l) => `\x1b[2K${l}`).join("\n") + "\n\x1b[J");
     drawn = lines.length;
   };
   const plain = (e: RunEvent) => {

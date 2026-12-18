@@ -309,6 +309,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
     // Plan, starting each chunk's patients as soon as it arrives.
     const running: Promise<void>[] = [];
+    let planError: string | undefined;
     try {
       for await (const chunk of deps.planPatients(backend, scenario, opts.n)) {
         if (aborted) break;
@@ -318,9 +319,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         for (const s of chunk) running.push(processPatient(s));
       }
     } catch (e) {
-      if (!(e instanceof Aborted)) fail(`Planning failed: ${msg(e)}`);
+      if (!(e instanceof Aborted)) planError = msg(e); // patients already planned still finish
     }
     await Promise.all(running);
+    if (planError) fail(`Planning failed after ${sketches.length} of ${opts.n} patients: ${planError}`);
     if (!failReason && sketches.length === 0) fail("The planner returned no patients");
     models = { ...config.models };
     const s = saveSummary(true);

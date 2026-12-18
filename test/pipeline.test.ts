@@ -170,3 +170,14 @@ test("runs started in the same second get separate run dirs", async () => {
   expect(a.dir).not.toBe(b.dir);
   await Promise.all([a.done, b.done]);
 });
+
+test("a later planner failure lets patients already planned finish", async () => {
+  const deps = makeDeps({ delay: 20 });
+  const plan = deps.planPatients;
+  deps.planPatients = async function* (b, s, n) { yield* plan(b, s, 3); throw new Error("usage limit"); };
+  const events: any[] = [];
+  const r = startRun({ scenario: "diabetes", n: 6, deps, onEvent: (e) => events.push(e), runsDir: "/tmp/fbv-test-" + crypto.randomUUID() });
+  await expect(r.done).rejects.toThrow("3 of 6 patients: usage limit");
+  expect(events.filter((e) => e.type === "patient_done" && e.status === "loaded")).toHaveLength(3);
+  expect(events.at(-1).type).toBe("run_failed");
+});

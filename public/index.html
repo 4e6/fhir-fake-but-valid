@@ -141,10 +141,10 @@ function totals() {
   });
 }
 
-function setCount(target) {
+function setCount(target, allValid) {
   const node = $("count");
   if (target === null) { node.textContent = "\u2013"; node.className = "none"; shown = null; return; }
-  node.className = target > 0 ? "bad" : "good";
+  node.className = target > 0 ? "bad" : allValid ? "good" : "none"; // green only when nothing is left to check
   const from = shown === null ? target : shown;
   shown = target;
   if (tween) cancelAnimationFrame(tween);
@@ -190,10 +190,11 @@ function render() {
   const latestKnown = [...state.patients.values()].some((q) => last(q));
   let now = null;
   if (latestKnown) { now = 0; for (const q of state.patients.values()) { const c = last(q); if (c) now += c.distinctErrors; } }
-  setCount(now);
+  const all = [...state.patients.values()], checked = all.filter((q) => last(q)).length;
+  setCount(now, state.ended && !state.failedReason && state.failed === 0 && checked === all.length);
   const rawTot = tot[0];
   $("heroSub").textContent = now === null ? "no validation yet"
-    : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + state.patients.size + " patients)";
+    : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + checked + " of " + Math.max(state.n, all.length) + " patients checked" + (state.failed ? ", " + state.failed + " failed" : "") + ")";
   $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + (state.mode === "memory" ? "LLM from memory" : "with IG guide") + "  |  backend: " + state.backend : "";
 
   const grid = $("grid");
@@ -253,7 +254,15 @@ function tick() {
   renderStatus();
 }
 
-function attach(runId) {
+let renderQueued = false;
+function queueRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  setTimeout(() => { renderQueued = false; render(); }, 30);
+}
+
+/** live: this server is running it, so Run stays off until it ends. */
+function attach(runId, live) {
   if (es) { es.close(); es = null; }
   state = fresh(); state.runId = runId; shown = null;
   render();
@@ -262,13 +271,13 @@ function attach(runId) {
   es.onopen = () => { state = fresh(); state.runId = runId; };
   es.onmessage = (m) => {
     let e; try { e = JSON.parse(m.data); } catch { return; }
-    apply(e); render();
-    if (state.ended) { es.close(); es = null; setRunning(false); refreshPast(); }
+    apply(e); queueRender();
+    if (state.ended) { es.close(); es = null; if (live) setRunning(false); refreshPast(); }
   };
   es.onerror = () => { /* EventSource reconnects by itself; the server replays history */ };
   if (timer) clearInterval(timer);
   timer = setInterval(tick, 1000);
-  setRunning(true);
+  setRunning(!!live);
 }
 
 function setRunning(on) { $("run").disabled = on; }
@@ -298,7 +307,7 @@ async function init() {
     for (const s of sc) { const o = el("option", "", s.title); o.value = s.name; $("scenario").appendChild(o); }
   } catch { /* banner already shows trouble */ }
   const r = await refreshPast();
-  if (r) { const id = r.active || r.latest || (r.runs[0] && r.runs[0].id); if (id) attach(id); }
+  if (r) { const id = r.active || r.latest || (r.runs[0] && r.runs[0].id); if (id) attach(id, id === r.active); }
 }
 
 $("run").onclick = async () => {
@@ -308,9 +317,9 @@ $("run").onclick = async () => {
     body: JSON.stringify({ scenario: $("scenario").value, mode: $("mode").value, n }) }).catch(() => null);
   if (!res) return banner("Cannot reach the server.", "");
   const body = await res.json().catch(() => ({}));
-  if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId); }
+  if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId, true); }
   if (!res.ok) return banner(body.error || "Could not start the run.", "");
-  attach(body.runId);
+  attach(body.runId, true);
 };
 $("past").onchange = (ev) => { if (ev.target.value) attach(ev.target.value); };
 init();

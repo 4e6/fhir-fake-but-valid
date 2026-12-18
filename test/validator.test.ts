@@ -42,3 +42,9 @@ test("fatal counts as an error", () => {
   expect(isError(iss("fatal", "x"))).toBe(true);
   expect(isError(iss("warning", "x"))).toBe(false);
 });
+
+test("an unknown profile is an error: nothing was checked against it", () => {
+  const issues = parseOutcome({ issue: [{ severity: "warning", code: "structure", details: { text: "x" },
+    extension: [{ url: "http://hl7.org/fhir/StructureDefinition/operationoutcome-message-id", valueString: "VALIDATION_VAL_PROFILE_UNKNOWN_ERROR" }] }] });
+  expect(issues[0]!.severity).toBe("error");
+});

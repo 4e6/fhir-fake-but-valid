@@ -126,8 +126,7 @@ export function claudeCodeBackend(): LlmBackend {
     async complete(req) {
       try {
         return await once(req);
-      } catch (e) {
-        console.error(`claude call failed (${req.role}), retrying once: ${(e as Error).message.slice(0, 200)}`);
+      } catch {
         return await once(req);
       }
     },

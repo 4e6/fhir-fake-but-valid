@@ -28,6 +28,6 @@ bun test                                 # NET=1 bun test also calls the validat
 - `guided` (CLI default): the prompt holds the IG guide and codes verified on the terminology server. Drafts are usually valid first time.
 - `memory` (page default): the LLM gets only the profile URLs, so you see what it knows by itself. Repairs always get the guide.
 
-Error counts shown are distinct problems per resource; a patient loads only at 0 errors of any kind, with every planned resource present. Each run keeps its plan, every round's bundle and issues, and `summary.json` in `runs/<id>/`.
+Error counts shown are distinct rule violations per resource; a patient loads only at 0 errors of any kind, with the planned number of Patients, Conditions and Observations. Each run keeps its plan, every round's bundle and issues, and `summary.json` in `runs/<id>/`.
 
 To add an IG: put a folder in `scenarios/` (config, population text, palette), a prompt in `prompts/` and a sketch schema in `src/scenarios.ts`, and start the validator with the IG.

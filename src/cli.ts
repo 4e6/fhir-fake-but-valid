@@ -10,7 +10,7 @@ const c = (code: number, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const red = (s: string) => c(31, s), green = (s: string) => c(32, s), dim = (s: string) => c(2, s), bold = (s: string) => c(1, s);
 
 const USAGE = `Usage:
-  bun run src/cli.ts run --scenario <name> --n <1..200, code mode 1..500> [--mode guided|memory|code] [--k <concurrency>]
+  bun run src/cli.ts run --scenario <name> --n <1..200, code and instant modes 1..500> [--mode guided|memory|code|instant] [--k <concurrency>]
   bun run src/cli.ts ig load <package[#version]>      load an IG from the FHIR registry
   bun run src/cli.ts ig create "<description>"        have Claude write one
   bun run src/cli.ts ig prepare <id> [--profiles <name,name>] [--patients "<description>"]
@@ -18,6 +18,10 @@ const USAGE = `Usage:
   bun run src/cli.ts palette verify <scenario>
   bun run src/cli.ts cleanup <runDir|all>
   bun run src/cli.ts report <runDir>`;
+
+type FactsEvent = Extract<RunEvent, { type: "facts" }>;
+const factsText = (e: FactsEvent) => `${e.reused ? "reused saved functions" : "functions written"}: ${
+  e.facts.map((f) => `${f.label}: asked ${Math.round(f.target * 100)}%, got ${f.actual === null ? "-" : Math.round(f.actual * 100) + "%"}`).join("; ") || "no proportions stated"}`;
 
 function die(message: string, code = 2): never {
   console.error(message);
@@ -113,7 +117,7 @@ async function cmdRun(args: string[]): Promise<number> {
 
   const rows = new Map<string, Row>();
   const header: string[] = [];
-  let drawn = 0;
+  let drawn = 0, factsLine = "";
   const draw = () => {
     const width = process.stdout.columns || 80;
     const lines = renderTable(rows, header.map((h) => h.length > width ? dim(h.replace(/\x1b\[\d+m/g, "").slice(0, width - 1)) : h), { columns: width, rows: process.stdout.rows || 24 });
@@ -123,7 +127,8 @@ async function cmdRun(args: string[]): Promise<number> {
   };
   const plain = (e: RunEvent) => {
     if (e.type === "plan_ready") console.log(`planned: ${e.patients.map((p) => `${p.id} ${p.name}`).join(", ")}`);
-    else if (e.type === "builder") console.log(`generator v${e.round}: ${e.status}${e.reason ? ` (${e.reason})` : ""}`);
+    else if (e.type === "builder") console.log(`generator v${e.round}: ${e.status}${e.reused ? " (saved)" : ""}${e.reason ? ` (${e.reason})` : ""}`);
+    else if (e.type === "facts") console.log(factsText(e));
     else if (e.type === "raw") console.log(`${e.patientId} raw ${e.distinctErrors} errors`);
     else if (e.type === "round") console.log(`${e.patientId} r${e.round} ${e.distinctErrors} errors`);
     else if (e.type === "patient_done") console.log(`${e.patientId} ${e.status.toUpperCase()} after ${e.rounds} repairs${e.reason ? ` (${e.stage}: ${e.reason})` : ""}`);
@@ -139,6 +144,7 @@ async function cmdRun(args: string[]): Promise<number> {
         header.push(bold(`Fake but Valid: ${e.title}`), dim(`first draft: ${e.mode}   backend ${e.backend}   run ${dir}`), "");
         if (!tty) console.log(`run dir: ${dir}\nbackend: ${e.backend}`);
       }
+      if (e.type === "facts") factsLine = factsText(e);
       applyToTable(rows, e);
       if (tty) draw(); else plain(e);
     },
@@ -156,6 +162,7 @@ async function cmdRun(args: string[]): Promise<number> {
   const s = summary;
   const flow = ["raw", "r0", "r1", "r2", "r3"].filter((k2) => s.stages[k2]?.reached).map((k2) => `${k2} ${s.stages[k2]!.carried.distinctErrors}`).join(" -> ");
   console.log(`\nerrors (same patients, carried forward): ${flow}`);
+  if (tty && factsLine) console.log(factsLine);
   console.log(`loaded ${s.loaded}, failed ${s.failed} of ${s.planned} planned, ${s.seconds}s, cost $${(s.usage.costUsd ?? 0).toFixed(2)}`);
   console.log(`run dir: ${dir}`);
   return s.loaded > 0 ? 0 : 1;

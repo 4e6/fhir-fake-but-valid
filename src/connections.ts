@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { countGenerated } from "./aidbox.ts";
 import { config } from "./config.ts";
+import { cleanEnv } from "./llm/claudeCode.ts";
 import { listBuiltIn, loadScenario } from "./scenarios.ts";
 import type { Json } from "./types.ts";
 
@@ -107,21 +108,31 @@ export function lastClaudeCall(runsDir: string): { at: number; error?: string } 
 }
 
 const USAGE_WINDOW_MS = 5 * 3600_000;
+/** Credentials from the environment, by the name `claude auth status` gives them. */
+const FROM_ENV: Record<string, { name: string; renew: string }> = {
+  oauth_token: { name: "a token", renew: "make a new token with: claude setup-token" },
+  api_key: { name: "an API key", renew: "check the key at platform.claude.com" },
+};
+const STARTED = Date.now() - performance.now();
 
-export function claudeFinding(status: Json, last: { at: number; error?: string } | undefined, now = Date.now()): Finding {
+export function claudeFinding(status: Json, last: { at: number; error?: string } | undefined, now = Date.now(), started = STARTED): Finding {
   if (!status?.loggedIn) return { state: "down", detail: "Not logged in", fix: config.advice.claudeLogin };
+  const cred = FROM_ENV[status.authMethod];
+  // It can only change with a restart, so older calls say nothing about this one.
+  if (cred && last && last.at < started) last = undefined;
+  const using = cred ? `Uses ${cred.name}` : "Logged in";
   if (last?.error && now - last.at < USAGE_WINDOW_MS) {
     const min = Math.max(0, Math.round((now - last.at) / 60_000));
-    return { state: "warn", detail: `Logged in, but the last call, ${min} min ago, failed: ${last.error}`, fix: "If it's a usage limit, wait until it resets. This clears after the next successful call." };
+    return { state: "warn", detail: `${using}, but the last call, ${min} min ago, failed: ${last.error}`, fix: `If it's a usage limit, wait until it resets.${cred ? ` If it couldn't sign in, ${cred.renew}.` : ""} This clears after the next successful call.` };
   }
-  // With a token from the environment, "logged in" only means that there is one.
-  if (status.authMethod === "oauth_token" && (!last || last.error)) return { state: "warn", detail: "A token is set, but no call has used it successfully yet", fix: "Start a run. If it fails to sign in, make a new token with: claude setup-token" };
-  return { state: "ok", detail: `Logged in${last && !last.error ? "; the last call worked" : ""}` };
+  // "Logged in" then only means that there is one; a made-up one counts too.
+  if (cred && (!last || last.error)) return { state: "warn", detail: `${using}, but no call has worked with it since the app started`, fix: `Start a run that calls Claude. If it can't sign in, ${cred.renew}` };
+  return { state: "ok", detail: `${using}${last && !last.error ? "; the last call worked" : ""}` };
 }
 
 async function checkClaude(runsDir: string): Promise<Finding> {
   let proc;
-  try { proc = Bun.spawn(["claude", "auth", "status"], { stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS }); }
+  try { proc = Bun.spawn(["claude", "auth", "status"], { env: cleanEnv(process.env), stdout: "pipe", stderr: "ignore", timeout: TIMEOUT_MS }); }
   catch { return { state: "down", detail: "Claude Code isn't installed", fix: "Install Claude Code, then run: claude auth login" }; }
   const text = await new Response(proc.stdout).text();
   let status: Json;

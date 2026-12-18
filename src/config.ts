@@ -39,11 +39,11 @@ export const config = {
   advice: inContainer ? {
     validator: "docker compose up -d validator",
     validatorRestart: "docker compose restart validator",
-    claudeLogin: "Run claude setup-token on your computer, put the token in docker.env as CLAUDE_CODE_OAUTH_TOKEN, then: docker compose up -d",
+    claudeLogin: "Put a token from claude setup-token (CLAUDE_CODE_OAUTH_TOKEN) or an API key (FBV_ANTHROPIC_API_KEY) in docker.env, then: docker compose up -d",
   } : {
     validator: "bun run validator",
     validatorRestart: "bun run validator",
-    claudeLogin: "Run: claude auth login",
+    claudeLogin: "Run: claude auth login. Or put a token or an API key in .env (see .env.example) and restart the app",
   },
   sourceTag: "urn:fake-but-valid",
   runsDir: env.RUNS_DIR || join(ROOT, "runs"),

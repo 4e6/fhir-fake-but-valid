@@ -1,6 +1,6 @@
 # Two images: `app` (also used by the `sandbox` service) and `validator`. See compose.yaml and README.md.
 FROM oven/bun:1.4.5 AS app
-# The version this was tested with; its login comes from CLAUDE_CODE_OAUTH_TOKEN at run time, never from the image.
+# The version this was tested with; its login comes from docker.env at run time, never from the image.
 ENV BUN_INSTALL_GLOBAL_DIR=/opt/claude BUN_INSTALL_BIN=/usr/local/bin
 RUN bun add -g @anthropic-ai/claude-code@2.1.352
 WORKDIR /app

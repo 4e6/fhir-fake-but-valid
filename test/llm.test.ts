@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCommand, parseStdout } from "../src/llm/claudeCode.ts";
+import { buildCommand, failureText, parseStdout } from "../src/llm/claudeCode.ts";
 import { completeJson, extractJson, RefusalError, selectBackend } from "../src/llm/index.ts";
 import type { LlmBackend, LlmRequest, LlmResponse } from "../src/types.ts";
 
@@ -75,6 +75,14 @@ describe("claude-code backend", () => {
     expect(e.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("1234");
     expect(e.PATH).toBe("/bin");
   });
+  test("env: the app's own API key is passed on, and only one credential", () => {
+    const own = { ...env, FBV_ANTHROPIC_API_KEY: " app-key\n", CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "r" };
+    const creds = (e: Record<string, string>) => Object.fromEntries(Object.entries(e).filter(([k]) => /KEY|TOKEN$/.test(k)));
+    expect(creds(buildCommand(req, files, own).env)).toEqual({ ANTHROPIC_API_KEY: "app-key" });
+    // As left empty in the example files.
+    expect(creds(buildCommand(req, files, { ...env, FBV_ANTHROPIC_API_KEY: "" }).env)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "keep" });
+    expect(creds(buildCommand(req, files, { FBV_ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "" }).env)).toEqual({});
+  });
   test("argv: lean flags, system prompt file, schema without $schema", () => {
     const { argv } = buildCommand({ ...req, role: "planner", jsonSchema: { $schema: "x", type: "object" } }, files, env);
     expect(argv.slice(0, 3)).toEqual(["claude", "-p", "--output-format"]);
@@ -84,6 +92,11 @@ describe("claude-code backend", () => {
     expect(argv).not.toContain("--bare");
     expect(JSON.parse(argv[argv.indexOf("--json-schema") + 1]!)).toEqual({ type: "object" });
     expect(buildCommand(req, files, env).argv).not.toContain("--json-schema");
+  });
+  test("a failed call's reason comes from the result, not from notices on stderr", () => {
+    expect(failureText('{"is_error":true,"result":"Invalid API key"}', "⚠ connectors are disabled")).toBe("Invalid API key");
+    expect(failureText("", "boom")).toBe("boom");
+    expect(failureText('{"is_error":true}', "boom")).toContain("boom");
   });
   test("parses text, structured and error stdout", async () => {
     const t = parseStdout(await fx("claude-stdout.json"));

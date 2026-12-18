@@ -5,17 +5,27 @@ import { join } from "node:path";
 import { config } from "../config.ts";
 import type { LlmBackend, LlmRequest, LlmResponse } from "../types.ts";
 
-const DROP_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"];
+// An ANTHROPIC_API_KEY that happens to be set in the shell must not be billed, so a key for this app has a name of its own.
+const API_KEY = "FBV_ANTHROPIC_API_KEY";
+const DROP_ENV = [API_KEY, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"];
 // CLAUDE_CODE_* marks a nested session, except these, which carry auth or the config location.
 const KEEP_CLAUDE_CODE = new Set(["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES"]);
 
-export function cleanEnv(base: Record<string, string | undefined>, maxTokens: number): Record<string, string> {
+/**
+ * The environment of every `claude` process, the login check included. It carries one credential at most: the app's API key,
+ * else a token from `claude setup-token`, else none, and then Claude Code uses its own login.
+ */
+export function cleanEnv(base: Record<string, string | undefined>, maxTokens = config.maxTokens): Record<string, string> {
+  const apiKey = base[API_KEY]?.trim();
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined || DROP_ENV.includes(k)) continue;
-    if (k.startsWith("CLAUDE_CODE_") && !KEEP_CLAUDE_CODE.has(k)) continue;
-    out[k] = v;
+    if (k.startsWith("CLAUDE_CODE_")) {
+      if (!KEEP_CLAUDE_CODE.has(k) || apiKey || !v.trim()) continue;
+      out[k] = v.trim();
+    } else out[k] = v;
   }
+  if (apiKey) out.ANTHROPIC_API_KEY = apiKey;
   out.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxTokens);
   return out;
 }
@@ -69,6 +79,15 @@ export function parseStdout(stdout: string): LlmResponse {
   };
 }
 
+/** Why a call failed. The JSON result says it (usage limit, sign-in); stderr then only adds notices that would hide it. */
+export function failureText(stdout: string, stderr: string): string {
+  try {
+    const { result } = JSON.parse(stdout);
+    if (typeof result === "string" && result.trim()) return result.trim().slice(0, 1000);
+  } catch { /* not JSON */ }
+  return `${stderr.trim().slice(0, 1000)} ${stdout.trim().slice(0, 1000)}`.trim();
+}
+
 export async function probeClaude(): Promise<boolean> {
   try {
     const p = Bun.spawn(["claude", "--version"], { stdout: "pipe", stderr: "pipe" });
@@ -110,10 +129,7 @@ export function claudeCodeBackend(): LlmBackend {
       ]);
       if (timedOut) throw new Error(`claude timed out after ${config.llmTimeoutMs / 1000}s`);
       if (code !== 0) {
-        // A usage-limit or auth message may be in the JSON result rather than stderr.
-        let detail = stdout.slice(0, 1000);
-        try { detail = JSON.parse(stdout).result ?? detail; } catch {}
-        throw new Error(`claude exited with code ${code}: ${stderr.trim().slice(0, 1000)} ${String(detail).trim()}`.trim());
+        throw new Error(`claude exited with code ${code}: ${failureText(stdout, stderr)}`);
       }
       return parseStdout(stdout);
     } finally {

@@ -4,7 +4,7 @@ Health Samurai Hackathon 2026 project. Give it an IG and a sentence describing a
 
 ## Run it
 
-Needs Bun, Java, Docker and a logged-in Claude Code (`claude`); LLM calls use your own Claude subscription. Git-ignored files you need: `tools/validator_cli.jar`, `aidbox/docker-compose.yaml`.
+Needs Bun, Java, Docker and a logged-in Claude Code (`claude`); LLM calls use your own Claude subscription, or [an API key](#claude-login-token-or-api-key). Git-ignored files you need: `tools/validator_cli.jar`, `aidbox/docker-compose.yaml`.
 
 ```sh
 bun install
@@ -15,10 +15,10 @@ bun run start                            # web page on http://localhost:3000
 
 ### Run it in Docker or OrbStack instead
 
-Needs only Docker (and Claude Code once, to make the token), plus an Aidbox on :8080 (from `aidbox/`, as above, or your own). In the project folder:
+Needs only Docker (and an API key, or Claude Code once to make a token), plus an Aidbox on :8080 (from `aidbox/`, as above, or your own). In the project folder:
 
 ```sh
-cp docker.env.example docker.env      # then paste a token from `claude setup-token` into it
+cp docker.env.example docker.env      # then put a Claude token or API key into it
 mkdir -p runs igs generators aidbox
 docker compose up -d --build          # the first time it builds two images and downloads FHIR packages: a few minutes
 ```
@@ -26,12 +26,21 @@ docker compose up -d --build          # the first time it builds two images and 
 The page and MCP are on http://localhost:3000, as without containers. If `bun run start` already uses that port, stop it, or run `APP_PORT=3001 docker compose up -d`. The validator isn't published, so it doesn't clash with `bun run validator`.
 
 - Runs, IGs and saved generators stay in this folder, shared with the version outside Docker; don't run both at once on the same folder. The paths MCP tools return are valid on your computer. To load an IG from a file through MCP, copy it into `igs/` first.
-- Without a token, everything that makes no Claude call works: saved generators and your own agent through MCP.
+- Without a token or key, everything that makes no Claude call works: saved generators and your own agent through MCP.
 - Code written by Claude or an agent runs in the `sandbox` container, without network, secrets, project folders or anything it could write to. If that container is down, runs fail; the code never runs elsewhere.
 - Run `docker compose` from this folder: the file uses `${PWD}`. After changing the code: `docker compose up -d --build`.
 - If the page can't be reached although everything is "Up": `docker compose restart`.
 - On Linux, `runs/`, `igs/` and `generators/` must be writable for user 1000. Tested on OrbStack only.
 - `docker compose exec app bun test` also tests what code can do in the sandbox. Terminal commands work the same way: `docker compose exec app bun run src/cli.ts cleanup <run id>`.
+
+### Claude: login, token or API key
+
+Every Claude call is a `claude -p` process. By default it uses Claude Code's own login on this computer (`claude auth login`). To use something else, copy `.env.example` to `.env` (in Docker: `docker.env.example` to `docker.env`), fill in one, and restart the app:
+
+- `CLAUDE_CODE_OAUTH_TOKEN`: a token for your subscription, from `claude setup-token`.
+- `FBV_ANTHROPIC_API_KEY`: an API key from platform.claude.com. Every call is billed to it. If both are set, the key is used.
+
+A plain `ANTHROPIC_API_KEY` is ignored, so a key set in your shell for something else is never billed. Both files are git-ignored; the page never shows or asks for either.
 
 The strip at the top of the page shows the four things a run needs (Claude, the validator, the terminology server, Aidbox) and whether each one works; open it for details and fixes.
 

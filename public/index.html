@@ -298,7 +298,7 @@ function render() {
     : (draft ? draft + " in the first draft, " + now + " now. " : now === 0 ? "No errors in the first draft. " : "")
       + checked + " of " + total + " patients checked by the HL7 validator" + (state.failed ? ", " + state.failed + " failed" : "") + ".";
   $("shown").textContent = state.title || state.scenario
-    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (HOW[state.mode] || state.mode) + (state.mode === "agent" && state.generator ? ": " + (state.generator.name || "unnamed") + (state.generator.version !== undefined ? ", version " + state.generator.version : "") : "") : "";
+    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (state.mode === "instant" && !(state.builder ? state.builder.reused : state.facts) ? "new generator" : HOW[state.mode] || state.mode) + (state.mode === "agent" && state.generator ? ": " + (state.generator.name || "unnamed") + (state.generator.version !== undefined ? ", version " + state.generator.version : "") : "") : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
@@ -353,9 +353,9 @@ function renderStatus() {
     if (state.failed || !parts.length) parts.push(state.failed + " failed");
     msg = "Done in " + t + ": " + parts.join(", ");
   }
-  else if (!state.planned) msg = (state.mode === "instant" ? (state.builder && state.builder.status === "writing" ? "Claude is writing the patient generator and the FHIR builder (about a minute, once per scenario)... " : "Making patients... ") : "Planning patients... ") + t;
+  else if (!state.planned) msg = (state.mode === "instant" ? (state.builder && state.builder.status === "writing" ? "Claude is writing the patient generator and the FHIR builder (1 to 3 minutes, once per IG)... " : "Making patients... ") : "Planning patients... ") + t;
   else {
-    const finished = state.loaded + state.failed;
+    const finished = state.loaded + state.valid + state.failed;
     msg = (isCohortMode(state.mode) ? (state.mode === "instant" ? "Drawing, building and validating: " : "Planning, building and validating: ") : "Generating and validating: ") + finished + " of " + state.n + " patients finished... " + t;
   }
   s.textContent = msg;
@@ -413,7 +413,9 @@ function setRunning(on) { $("run").disabled = on; }
 
 let seenRun = null, followed = false; // newest run this page knows about
 async function followRuns() {
+  const before = seenRun;
   let r; try { r = await (await fetch("/api/runs")).json(); } catch { return; }
+  if (seenRun !== before) return;
   const id = r.active || r.latest;
   if (!followed) { followed = true; seenRun = id; return; } // init() shows the first one
   if (!id || id === seenRun) return;

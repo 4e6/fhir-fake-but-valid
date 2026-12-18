@@ -75,14 +75,44 @@
   .why { display:block; font-size:14px; color:var(--bad); font-weight:400; max-width:420px; }
   a { color:var(--accent); font-weight:600; }
   .legend { margin-top:16px; font-size:15px; color:var(--mute); }
+  main { padding:16px 32px 40px; }
+  header > div { display:flex; align-items:baseline; gap:16px; flex-wrap:wrap; }
+  .controls { align-items:flex-end; margin:14px 0 8px; }
+  .controls label { display:flex; flex-direction:column; gap:2px; font-size:15px; font-weight:600; color:var(--mute); min-width:0; }
+  .controls select, .controls input { font-size:20px; font-weight:400; width:100%; }
+  .controls input[type=number] { width:100px; }
+  .controls .wide { flex:1 1 300px; max-width:370px; }
+  .controls .how { flex:0 1 385px; }
+  .controls .past { flex:0 1 200px; margin-left:auto; }
+  #conns, #igPanel { margin-top:10px; }
+  .hero { align-items:center; gap:28px; margin:8px 0; }
+  #count { font-size:130px; }
+  .heroSub { font-size:22px; }
+  svg#chart { width:310px; height:120px; }
+  #shown { margin:14px 0 0; padding-top:12px; border-top:2px solid var(--line); font-size:22px; }
+  #shown:empty { display:none; }
 </style>
 </head>
 <body>
 <main>
   <header>
     <div><h1>Fake but Valid</h1><div class="tag">Fake patients, valid data.</div></div>
-    <div class="mute" id="meta"></div>
   </header>
+
+  <div class="controls">
+    <label class="wide">IG and patients <select id="scenario"></select></label>
+    <label class="how">How they are made <select id="mode">
+      <option value="code">Claude writes a generator (1 minute)</option>
+      <option value="instant" title="The first run of an IG takes 1 to 3 minutes: Claude writes the generator, then it is saved.">Reuse the saved generator (seconds)</option>
+      <option value="memory">Claude from memory, no help (minutes)</option>
+      <option value="guided">Claude, given the IG's rules (minutes)</option>
+    </select></label>
+    <label>Patients <input id="n" type="number" min="1" max="500" value="5"></label>
+    <button id="run">Run</button>
+    <label class="past">Earlier runs <select id="past"><option value="">Open...</option></select></label>
+  </div>
+  <div id="banner" role="alert"></div>
+  <div id="scenarioPrompt" hidden></div>
 
   <details id="conns" aria-label="Connections">
     <summary id="connStrip"><span class="mute">Checking connections...</span></summary>
@@ -115,20 +145,7 @@
     </div>
   </details>
 
-  <div class="controls">
-    <select id="scenario" aria-label="Scenario"></select>
-    <select id="mode" aria-label="First draft">
-      <option value="code">Claude writes a generator (fast)</option>
-      <option value="instant">Claude writes it once, then reuse (instant)</option>
-      <option value="memory">First draft: LLM from memory</option>
-      <option value="guided">First draft: with IG guide + verified codes</option>
-    </select>
-    <label>Patients <input id="n" type="number" min="1" max="500" value="5"></label>
-    <button id="run">Run</button>
-    <select id="past" aria-label="Past runs"><option value="">Open a past run...</option></select>
-  </div>
-  <div id="scenarioPrompt" hidden></div>
-  <div id="banner" role="alert"></div>
+  <h2 id="shown"></h2>
   <div id="status"></div>
   <div id="gen" class="mute" hidden><span id="genText"></span> <a id="genLink" target="_blank" rel="noopener" hidden>View the code</a></div>
   <div id="facts" class="mute" hidden></div>
@@ -150,6 +167,7 @@
 "use strict";
 const STAGES = ["raw", "r0", "r1", "r2", "r3"];
 const LABELS = ["raw LLM output", "after auto-fixes", "after repair 1", "after repair 2", "after repair 3"];
+const HOW = { memory: "Claude from memory", code: "Claude wrote a generator", instant: "saved generator", guided: "Claude with the IG's rules", agent: "your agent's generator" };
 const $ = (id) => document.getElementById(id);
 // Modes where one function builds the whole cohort (same idea as isCohortMode in src/types.ts).
 const isCohortMode = (m) => m === "code" || m === "instant";
@@ -273,7 +291,8 @@ function render() {
   const rawTot = tot[0];
   $("heroSub").textContent = now === null ? "no validation yet"
     : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + checked + " of " + Math.max(state.n, all.length) + " patients checked" + (state.failed ? ", " + state.failed + " failed" : "") + ")";
-  $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + ({ memory: "LLM from memory", code: "generator written by Claude", instant: "saved generator (Claude writes it once)" }[state.mode] || "with IG guide") + "  |  backend: " + state.backend : "";
+  $("shown").textContent = state.title || state.scenario
+    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (HOW[state.mode] || state.mode) : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
@@ -496,7 +515,7 @@ function renderIg(g) {
   const parts = [el("h2", "", g.title)], prompt = promptBox(g);
   if (prompt) parts.push(prompt);
   if (g.error) parts.push(el("div", "err", g.error));
-  if (g.status === "ready") parts.push(el("div", "", "Ready. It's selected above the results: choose how many patients, then press Run."));
+  if (g.status === "ready") parts.push(el("div", "", "Ready. It's selected at the top of the page: choose how many patients, then press Run."));
   if (g.aidboxRefused && g.aidboxRefused.length) parts.push(el("div", "err", "Aidbox refused " + g.aidboxRefused.length + " of its files, so it can't fully check these patients (the HL7 validator still does). " + g.aidboxRefused[0].resource + ": " + g.aidboxRefused[0].reason));
   if (g.profiles.length) {
     parts.push(el("div", "", g.origin === "created" && g.status === "choose" ? "Check that this is what you meant. Each profile says what a valid record must have." : "Choose the profiles to generate, 8 at most."));

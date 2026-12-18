@@ -84,7 +84,7 @@ function buildServer(api: McpApi) {
       if (!/\.(tgz|gz)$/i.test(path)) return bad("The file must end in .tgz or .gz.");
       let st; try { st = lstatSync(path); } catch { return bad(`No file at ${path}.`); }
       if (st.isSymbolicLink() || !st.isFile()) return bad("The file must be a regular file, not a link or a folder.");
-      if (st.size > 64 * 1024 * 1024) return bad("The file is over 64 MB.");
+      if (st.size > 60_000_000) return bad("The file is over 60 MB.");
       const bytes = new Uint8Array(readFileSync(path));
       begin = () => api.igs.startUpload(basename(path), bytes);
     }
@@ -107,11 +107,12 @@ function buildServer(api: McpApi) {
   });
 
   s.registerTool("prepare_ig", {
-    description: "Turns a loaded IG into a scenario: you choose its profiles and describe the patients, and the app makes the patient record schema and the IG guide. NOTE: this step uses the app's own Claude (the user's Claude subscription or API key), unlike everything else here, and it loads the IG into the user's validator and Aidbox. Limits: at most 8 profiles, exactly one of them a Patient profile, the description at most 2,000 characters. Omitted arguments default to what the IG record already has.",
-    inputSchema: { id: z.string(), profiles: z.array(z.string()).optional().describe("Profile URLs from get_ig"), population: z.string().optional().describe("The patients to make, in plain words, with any proportions") },
-  }, async ({ id, profiles, population }) => {
+    description: "Turns a loaded IG into a scenario: you choose its profiles and describe the patients, and the app makes the patient record schema and the IG guide. NOTE: this step uses the app's own Claude (the user's Claude subscription or API key), unlike everything else here, and it loads the IG into the user's validator and Aidbox. Limits: at most 8 profiles, exactly one of them a Patient profile, the description at most 2,000 characters. Omitted arguments default to what the IG record already has. An IG that is already ready is refused unless redo is true, because preparing it again makes its saved generators stale.",
+    inputSchema: { id: z.string(), profiles: z.array(z.string()).optional().describe("Profile URLs from get_ig"), population: z.string().optional().describe("The patients to make, in plain words, with any proportions"), redo: z.boolean().default(false).describe("Allow preparing an IG that is already ready") },
+  }, async ({ id, profiles, population, redo }) => {
     const r = api.igs.readIg(id);
     if (!r) return bad(`No IG "${id}".`);
+    if (r.status === "ready" && !redo) return bad(`IG ${id} is already prepared. Preparing it again writes a new patient plan and makes every generator saved for it stale. If that is what you want, call prepare_ig again with redo: true.`);
     const b = api.beginIg(() => api.igs.startPrepare(id, profiles ?? r.chosen, population ?? r.population));
     return "error" in b ? bad(b.error) : ok(`Preparing IG ${id}. Poll get_ig until its state is "ready" (this uses the app's own Claude and takes a few minutes).`);
   });
@@ -164,10 +165,10 @@ function buildServer(api: McpApi) {
 
   const fn = z.enum(["population", "builder"]);
   s.registerTool("save_generator", {
-    description: "Saves a generator (the patient function and the builder function) as a new version under a name. Give both functions in full, or start from a saved version with from and change it with edits (each edit names the function and replaces old_text, which must occur exactly once, with new_text). Before saving it checks the code without the validator: the patient function must draw 2,000 patients that fit the schema and the stated proportions, and the builder must build 3 complete Bundles. If anything is wrong nothing is saved and the problems are listed. A version is never overwritten; \"default\" can't be a name.",
+    description: "Saves a generator (the patient function and the builder function) as a new version under a name. Give both functions in full, or start from a saved version with from and change it with edits (each edit names the function and replaces old_text, which must occur exactly once, with new_text). Before saving it checks the code without the validator: the patient function must draw 2,000 patients that fit the schema, its own `facts` (each with a target proportion) must match what it draws within 5 points, and `facts` must not be empty when your description has a % or \"half\"; the builder must build 3 complete Bundles. The description itself is not read: keep `facts` in step with it.  If anything is wrong nothing is saved and the problems are listed. A version is never overwritten; \"default\" can't be a name.",
     inputSchema: {
       scenario: z.string(), name: z.string().describe("Lowercase letters, digits and dashes"),
-      description: z.string().describe("The patients this makes, in plain words, with any proportions as percentages (it is checked against the code)"),
+      description: z.string().describe("The patients this makes, in plain words. Only used to decide whether `facts` can be empty: put every proportion you state here into the code's `facts`"),
       population: z.string().optional(), builder: z.string().optional(),
       from: z.object({ name: z.string(), version: z.number().int().optional() }).optional(),
       edits: z.array(z.object({ function: fn, old_text: z.string(), new_text: z.string() })).optional(),
@@ -197,7 +198,7 @@ function buildServer(api: McpApi) {
     if (problems.length) return bad(`Nothing saved. Problems in the patient function:\n${problems.map((p) => `- ${p}`).join("\n")}`);
     // The builder on three patients, without the validator: it must build, normalize and be complete.
     const trial = await deps.runPopulation(population, sc, 3, 20261218, 10_000);
-    const built = await deps.runBuilder(builder, sc.palette, trial.sketches);
+    const built = await deps.runBuilder(builder, sc.palette, trial.sketches, 10_000);
     const found = new Set<string>();
     for (const sk of trial.sketches) {
       const r = built[sk.id]!;
@@ -208,8 +209,10 @@ function buildServer(api: McpApi) {
       } catch (e) { found.add(`normalizing the Bundle failed: ${msg(e)}`); }
     }
     if (found.size) return bad(`Nothing saved. Problems in the builder (3 trial patients):\n${[...found].slice(0, 10).map((p) => `- ${p}`).join("\n")}`);
-    const saved = await writeGenerator(sc, name, { description, population, builder, trial: { problems: [], facts: trial.facts } });
-    return ok(j({ saved: `${name} version ${saved.version}`, files: saved.files, facts: trial.facts, problems: [], next: `run_generator with scenario "${scenario}", name "${name}", version ${saved.version}.` }));
+    // Proportions from 3 patients would show a correct 30% as 33%, so the figures come from a bigger draw.
+    const big = await deps.runPopulation(population, sc, 2000, 20261218);
+    const saved = await writeGenerator(sc, name, { description, population, builder, trial: { problems: [], factsFromPatients: 2000, facts: big.facts } });
+    return ok(j({ saved: `${name} version ${saved.version}`, files: saved.files, factsFromPatients: 2000, facts: big.facts, problems: [], next: `run_generator with scenario "${scenario}", name "${name}", version ${saved.version}.` }));
   });
 
   /** What a run is so far, in a form an agent can act on. */
@@ -219,40 +222,52 @@ function buildServer(api: McpApi) {
     let sum: Json = {};
     try { sum = readJson(join(dir, "summary.json")); } catch { /* still starting */ }
     const plan: { id: string }[] = existsSync(join(dir, "plan.json")) ? readJson(join(dir, "plan.json")) : [];
+    let events: Json[] = [];
+    try { events = readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none yet */ }
     const groups = new Map<string, { patients: string[]; where: string; message: string }>();
+    const checked = new Set<string>(), withErrors = new Set<string>();
     for (const { id } of plan) {
       const f = join(dir, id, "round0.issues.json");
       if (!existsSync(f)) continue;
+      checked.add(id);
       for (const i of readJson(f) as Json[]) {
         if (i.severity !== "error" && i.severity !== "fatal") continue;
+        withErrors.add(id);
         const where = String(i.expression).replace(/\[\d+\]/g, "[*]");
-        const g = groups.get(`${i.messageId}|${where}`) ?? { patients: [], where, message: String(i.message).slice(0, 500) };
+        // Different exceptions of the builder share one place, so the message is part of the key (as in groupErrors).
+        const key = `${i.messageId}|${where}|${i.messageId === "LOCAL_builder" ? i.message : ""}`;
+        const g = groups.get(key) ?? { patients: [], where, message: String(i.message).slice(0, 500) };
         if (!g.patients.includes(id)) g.patients.push(id);
-        groups.set(`${i.messageId}|${where}`, g);
+        groups.set(key, g);
       }
     }
     const errors = [...groups.values()].sort((a, b) => b.patients.length - a.patients.length);
-    const sample = plan.find((p) => !errors.some((g) => g.patients.includes(p.id))) ?? plan[0];
+    // Patients that failed with no validation error: Aidbox refused them, or the validator or the code threw for them.
+    const others = new Map<string, { patients: string[]; stage: string; reason: string }>();
+    for (const e of events) {
+      if (e.type !== "patient_done" || e.status !== "failed" || withErrors.has(e.patientId)) continue;
+      const key = `${e.stage}|${e.reason}`;
+      const g = others.get(key) ?? { patients: [], stage: String(e.stage), reason: String(e.reason).slice(0, 500) };
+      g.patients.push(e.patientId);
+      others.set(key, g);
+    }
+    const sample = plan.find((p) => !withErrors.has(p.id)) ?? plan[0];
     const exp = join(dir, "export");
+    const status = sum.status ?? "running"; // the summary is written when the first patient finishes
     return j({
-      run: runId, status: sum.status ?? "starting", ...(sum.failReason ? { failReason: sum.failReason } : {}),
-      patients: plan.length, valid: sum.valid, loaded: sum.loaded, failed: sum.failed, seed: sum.seed, seconds: sum.seconds,
-      facts: readFacts(dir),
+      run: runId, status, ...(sum.failReason ? { failReason: sum.failReason } : {}),
+      patients: plan.length, withoutErrors: checked.size - withErrors.size, loaded: sum.loaded, failed: sum.failed, seed: sum.seed, seconds: sum.seconds,
+      facts: events.find((e) => e.type === "facts")?.facts,
       errorGroups: errors.slice(0, 10).map((g) => ({ patients: g.patients.length, where: g.where, message: g.message, example: g.patients[0], exampleBundle: join(dir, g.patients[0]!, "round0.bundle.json") })),
       ...(errors.length > 10 ? { moreErrorGroups: errors.length - 10 } : {}),
+      ...(others.size ? { otherFailures: [...others.values()].slice(0, 10).map((g) => ({ patients: g.patients.length, stage: g.stage, reason: g.reason, example: g.patients[0] })) } : {}),
       samplePatientRecord: sample ? plan.find((p) => p.id === sample.id) : undefined,
       files: {
-        folder: dir, plan: join(dir, "plan.json"), ...(existsSync(exp) ? { bundlesOfValidPatients: join(exp, "patients"), resourcesNdjson: join(exp, "resources.ndjson") } : {}),
+        folder: dir, plan: join(dir, "plan.json"), ...(existsSync(exp) ? { bundlesOfPatientsWithoutErrors: join(exp, "patients"), resourcesNdjson: join(exp, "resources.ndjson") } : {}),
         note: "plan.json has one record per patient. resources.ndjson has one resource per line; its ids come from the bundles' uuids and are not Aidbox ids (those are in loaded.json, if the run loaded).",
       },
-      ...(sum.status === "running" ? { next: "Still running: call get_run again in a few seconds." } : {}),
+      ...(status === "running" ? { next: "Still running: call get_run again in a few seconds." } : {}),
     });
-  }
-  function readFacts(dir: string): unknown {
-    try {
-      const e = readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.type === "facts");
-      return e?.facts;
-    } catch { return undefined; }
   }
 
   s.registerTool("run_generator", {

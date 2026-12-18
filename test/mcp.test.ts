@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -19,6 +19,7 @@ const calls = { concurrent: 0, max: 0, loaded: [] as string[], log: [] as string
 let server: ReturnType<typeof createServer>;
 let base: string;
 let client: Client;
+let refuse = false;
 const realGeneratorsDir = config.generatorsDir;
 
 // Real patient and builder code in the sandbox; only the validator, Aidbox and the LLM are fakes.
@@ -56,6 +57,8 @@ beforeAll(async () => {
     loadScenario, listScenarios, checkCompleteness, normalize, runBuilder, runPopulation, checkPopulation,
     async checkAidbox() { calls.log.push("checkAidbox"); },
   } as any;
+  const fake = deps.loadBundle;
+  deps.loadBundle = async (b: any) => refuse ? { ok: false, reason: "Aidbox said no", outcome: {} } : fake(b);
   server = createServer({ port: 0, runsDir, deps, connections: async () => [] });
   base = `http://127.0.0.1:${server.port}`;
   client = new Client({ name: "test", version: "1" });
@@ -107,7 +110,8 @@ describe("mcp", () => {
     const r = await call("run_generator", { scenario: "diabetes", name: "mine", version: 1, n: 4, seed: 7 });
     expect(r.error).toBe(false);
     const run = r.json();
-    expect(run).toMatchObject({ status: "done", patients: 4, valid: 4, failed: 0, seed: 7 });
+    expect(run).toMatchObject({ status: "done", patients: 4, withoutErrors: 4, loaded: 0, failed: 0, seed: 7 });
+    expect(run).not.toHaveProperty("valid");
     expect(calls.loaded).toEqual([]);
     expect(calls.log).not.toContain("checkAidbox");
     const dir = join(runsDir, run.run);
@@ -137,22 +141,40 @@ describe("mcp", () => {
   test("load=true checks Aidbox and loads the valid patients", async () => {
     calls.loaded.length = 0; calls.log.length = 0;
     const run = (await call("run_generator", { scenario: "diabetes", name: "mine", version: 1, n: 3, seed: 1, load: true })).json();
-    expect(run).toMatchObject({ status: "done", loaded: 3 });
+    expect(run).toMatchObject({ status: "done", loaded: 3, withoutErrors: 3, failed: 0 });
+    expect(run.otherFailures).toBeUndefined();
     expect(calls.loaded).toHaveLength(3);
     expect(calls.log).toContain("checkAidbox");
     expect(existsSync(join(runsDir, run.run, "loaded.json"))).toBe(true);
   });
 
-  test("builder errors come back grouped, with an example; patients stay failed (no repairs)", async () => {
-    await save("grumpy", { builder: BAD_BUILD.replace("sketch.sex === 'male'", "false") });
-    // the trial passes; the failure only shows for male patients, which the 3-patient trial may not draw: force it in the run
-    const r = await call("save_generator", { scenario: "diabetes", name: "grumpy2", description: "Adults.", population: POP, builder: BAD_BUILD });
-    if (!r.error) {
-      const run = (await call("run_generator", { scenario: "diabetes", name: "grumpy2", n: 12, seed: 3 })).json();
-      expect(run.failed).toBeGreaterThan(0);
-      expect(run.errorGroups[0]).toMatchObject({ message: expect.stringContaining("no men today") });
-      expect(existsSync(run.errorGroups[0].exampleBundle)).toBe(true);
-    } else expect(r.text).toContain("no men today"); // caught by the trial instead, which is just as good
+  test("builder errors come back in one group per message; other failures are listed with their reason", async () => {
+    // The 3-patient trial (p01-p03) passes; every later patient throws, with two different messages.
+    const throwing = BUILD.replace("const p =", "if (sketch.id > 'p03') throw new Error('bad ' + (Number(sketch.id.slice(1)) % 2 ? 'odd' : 'even'));\n  const p =");
+    expect((await save("grumpy", { builder: throwing })).error).toBe(false);
+    const run = (await call("run_generator", { scenario: "diabetes", name: "grumpy", n: 12, seed: 3 })).json();
+    expect(run).toMatchObject({ failed: 9, withoutErrors: 3 });
+    expect(run.errorGroups.map((g: any) => g.message).sort()).toEqual([expect.stringContaining("bad even"), expect.stringContaining("bad odd")]);
+    expect(existsSync(run.errorGroups[0].exampleBundle)).toBe(true);
+    expect(run.otherFailures).toBeUndefined();
+
+    // Aidbox refuses: no validation error, so the reason must come from the events
+    refuse = true;
+    const r = (await call("run_generator", { scenario: "diabetes", name: "mine", version: 1, n: 3, seed: 1, load: true })).json();
+    refuse = false;
+    expect(r).toMatchObject({ failed: 3, withoutErrors: 3, otherFailures: [{ patients: 3, stage: "load", reason: "Aidbox said no" }] });
+    expect(r.errorGroups).toEqual([]);
+  });
+
+  test("default has one version; a run in progress says it is running", async () => {
+    expect(await call("get_generator", { scenario: "diabetes", name: "default", version: 2 })).toMatchObject({ error: true });
+    expect(await call("run_generator", { scenario: "diabetes", name: "default", version: 2 })).toMatchObject({ error: true });
+    const started = await fetch(base + "/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scenario: "diabetes", n: 1 }) });
+    const { runId } = (await started.json()) as any;
+    const mid = (await call("get_run", { run_id: runId })).json();
+    expect(mid.status).toBe("running");
+    expect(mid.next).toContain("Still running");
+    for (let i = 0; i < 100 && (await (await fetch(base + "/api/runs")).json() as any).active; i++) await Bun.sleep(100);
   });
 
   test("ids are checked, and a busy validator gives a clear message", async () => {
@@ -171,7 +193,48 @@ describe("mcp", () => {
     const g = (await call("get_authoring_guide", { scenario: "diabetes" })).json();
     expect(readFileSync(g.guide, "utf8")).toContain("export function patient(ctx)");
     expect(g.guide.startsWith(generatorsDir)).toBe(true);
+    // the proportions saved with a version come from 2,000 patients
+    expect(JSON.parse(readFileSync(join(generatorsDir, "diabetes", "named", "mine", "v1.json"), "utf8")).trial.factsFromPatients).toBe(2000);
     expect(g.paletteKeys.length).toBeGreaterThan(3);
     expect((await call("get_generator", { scenario: "diabetes" })).error).toBe(true); // no default in the temp folder: says so
+  });
+});
+
+describe("mcp: IG tools with fake IG jobs", () => {
+  test("load_ig -> get_ig -> prepare_ig -> list_igs, and a ready IG is not prepared twice by accident", async () => {
+    const rec: any = { id: "my-ig", title: "My IG", status: "working", step: "Unpacking", profiles: [{ url: "http://x/p", type: "Patient", name: "P", description: "", needs: [] }], chosen: ["http://x/p"], population: "N adults" };
+    let finish = () => {};
+    const prepared: unknown[][] = [];
+    const job = (to: string) => ({ record: rec, done: new Promise<any>((r) => { finish = () => { rec.status = to; rec.step = ""; r(rec); }; }) });
+    const srv = createServer({ port: 0, runsDir, deps: makeDeps(), connections: async () => [],
+      igs: { listIgs: () => [rec], readIg: (id) => (id === rec.id ? rec : undefined), startLoad: () => job("choose"), startCreate: () => job("choose"), startUpload: () => job("choose"),
+        startPrepare: (...a: unknown[]) => { prepared.push(a); rec.status = "working"; return job("ready"); } } });
+    const c = new Client({ name: "t", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${srv.port}/mcp`)));
+    const run = async (name: string, args: Record<string, unknown> = {}) => { const r: any = await c.callTool({ name, arguments: args }); return { error: !!r.isError, text: r.content[0].text as string }; };
+    try {
+      expect((await run("load_ig", {})).error).toBe(true); // neither package nor file
+      expect((await run("load_ig", { file: "/no/such/file.tgz" })).error).toBe(true);
+      const big = join(tmp, "big.tgz"); writeFileSync(big, ""); truncateSync(big, 61_000_000);
+      expect((await run("load_ig", { file: big })).text).toContain("60 MB");
+      const loaded = await run("load_ig", { package: "hl7.fhir.us.mcode" });
+      expect(loaded.text).toContain("my-ig");
+      expect((await run("load_ig", { package: "hl7.fhir.uv.ips" })).text).toContain("An IG is being prepared"); // one job at a time
+      expect(JSON.parse((await run("get_ig", { id: "my-ig" })).text).state).toBe("working");
+      expect((await run("list_igs")).text).toContain("igsBeingSetUp");
+      finish(); await Bun.sleep(5);
+      const choose = JSON.parse((await run("get_ig", { id: "my-ig" })).text);
+      expect(choose).toMatchObject({ state: "choose", chosen: ["http://x/p"] });
+      expect((await run("prepare_ig", { id: "my-ig" })).error).toBe(false);
+      expect(prepared).toEqual([["my-ig", ["http://x/p"], "N adults"]]); // defaults from the record
+      finish(); await Bun.sleep(5);
+      expect(JSON.parse((await run("list_igs")).text).igsBeingSetUp).toEqual([]);
+      const again = await run("prepare_ig", { id: "my-ig" });
+      expect(again.error).toBe(true);
+      expect(again.text).toContain("redo: true");
+      expect((await run("prepare_ig", { id: "my-ig", redo: true })).error).toBe(false);
+      expect(prepared).toHaveLength(2);
+      finish(); await Bun.sleep(5);
+    } finally { await c.close(); srv.stop(true); }
   });
 });

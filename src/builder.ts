@@ -101,9 +101,9 @@ await Bun.write(Bun.stdout, JSON.stringify(out));
 `;
 
 /** Runs LLM-written code in the sandbox (src/sandbox.ts) and returns one result per patient. */
-export async function runBuilder(code: string, palette: PaletteEntry[], sketches: Sketch[]): Promise<Record<string, BuildResult>> {
+export async function runBuilder(code: string, palette: PaletteEntry[], sketches: Sketch[], timeoutMs?: number): Promise<Record<string, BuildResult>> {
   const r = await runSandboxed({ "builder.mjs": code, "run.mjs": RUNNER }, "run.mjs",
-    { sketches, palette: Object.fromEntries(palette.map((p) => [p.key, p])) });
+    { sketches, palette: Object.fromEntries(palette.map((p) => [p.key, p])) }, timeoutMs);
   let results: Record<string, BuildResult> = {};
   const error = sandboxFailure(r);
   try { results = JSON.parse(r.stdout); } catch { /* reported per patient below */ }

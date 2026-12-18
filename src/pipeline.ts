@@ -21,7 +21,7 @@ export interface Deps {
   planPatientsParallel(backend: LlmBackend, scenario: Scenario, n: number): AsyncGenerator<Sketch[]>;
   writeBuilder(backend: LlmBackend, scenario: Scenario): Promise<string>;
   repairBuilder(backend: LlmBackend, scenario: Scenario, code: string, failures: BuilderFailure[], total: number): Promise<string>;
-  runBuilder(code: string, palette: Scenario["palette"], sketches: Sketch[]): Promise<Record<string, BuildResult>>;
+  runBuilder(code: string, palette: Scenario["palette"], sketches: Sketch[], timeoutMs?: number): Promise<Record<string, BuildResult>>;
   /** Instant mode: the module that invents patients, its check (problems, empty when fine), its repair, a cohort from it, and the saved pair. */
   writePopulation(backend: LlmBackend, scenario: Scenario): Promise<string>;
   checkPopulation(code: string, scenario: Scenario): Promise<string[]>;
@@ -99,7 +99,7 @@ export interface Summary {
   finished: boolean; status: "running" | "done" | "failed"; failReason?: string;
   /** Instant and agent mode: the seed the cohort was drawn from. */
   seed?: number;
-  /** Agent mode: patients that had no errors (written to Aidbox only when `load` was set). */
+  /** Agent mode without `load`: patients with no errors, which are not written to Aidbox. With `load` they count as `loaded`, so this stays 0. */
   valid?: number;
   planned: number; loaded: number; failed: number; seconds: number; usage: Usage;
   /** Per stage: patients that reached it and their own counts; `carried` adds each finished patient's last count to stages it never reached, so stages are comparable over the same patients. */

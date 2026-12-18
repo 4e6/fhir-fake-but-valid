@@ -50,7 +50,7 @@ const realDeps: IgDeps = {
 };
 
 const CREATED_BASE = "https://fake-but-valid.test/ig/";
-const MAX_PACKAGE_BYTES = 60_000_000;
+export const MAX_PACKAGE_BYTES = 60_000_000;
 const ID = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const dirOf = (id: string) => join(config.igsDir, id);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));

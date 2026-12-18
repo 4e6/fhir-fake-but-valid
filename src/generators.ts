@@ -14,7 +14,7 @@ export interface NamedGenerator {
   name: string; version: number; description: string; population: string; builder: string; savedAt: string;
   /** generatorKey(scenario) when it was saved: if it no longer matches, the scenario or the app's code changed since. */
   key: string;
-  trial: { problems: string[]; facts: Fact[] };
+  trial: { problems: string[]; facts: Fact[]; factsFromPatients?: number };
   /** Where the code is on disk, for the agent's own tools. */
   files: { population: string; builder: string };
 }
@@ -42,6 +42,7 @@ export function namesOf(scenario: string): string[] {
 /** The code of `name` (newest version unless one is given), or a sentence saying what is missing. */
 export function readGenerator(scenario: string, name: string, version?: number): NamedGenerator | string {
   if (name === "default") {
+    if (version !== undefined && version !== 1) return `"default" has only version 1, not ${version}.`;
     const f = join(scenarioDir(scenario), "saved.json");
     if (!existsSync(f)) return `There is no "default" generator for ${scenario} yet: the app's instant mode hasn't saved one. Write one yourself with get_authoring_guide, then save_generator.`;
     const g = JSON.parse(readFileSync(f, "utf8"));

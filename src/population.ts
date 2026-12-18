@@ -105,9 +105,9 @@ await Bun.write(Bun.stdout, JSON.stringify(out));
 
 interface Drawn { sketches: Sketch[]; facts: Fact[]; problems: string[]; firstNames: string[] }
 
-async function draw(code: string, scenario: Scenario, n: number, seed: number): Promise<Drawn> {
+async function draw(code: string, scenario: Scenario, n: number, seed: number, timeoutMs?: number): Promise<Drawn> {
   const r = await runSandboxed({ "population.mjs": code, "run.mjs": RUNNER }, "run.mjs",
-    { seed, n, palette: Object.fromEntries(scenario.palette.map((p) => [p.key, p])) });
+    { seed, n, palette: Object.fromEntries(scenario.palette.map((p) => [p.key, p])) }, timeoutMs);
   let out: Drawn & { error?: string };
   try { out = JSON.parse(r.stdout); } catch { throw new Error(sandboxFailure(r, "patient module")); }
   if (out.error) {
@@ -141,7 +141,7 @@ export async function writePopulation(backend: LlmBackend, scenario: Scenario): 
   return completeCode(backend, "generator", await askText("population-user.md", scenario), "patient", SYSTEM);
 }
 
-async function askText(file: string, scenario: Scenario, extra: Record<string, string> = {}): Promise<string> {
+export async function askText(file: string, scenario: Scenario, extra: Record<string, string> = {}): Promise<string> {
   let t = (await template(file))
     .replace("{{description}}", () => scenario.text)
     .replace("{{schema}}", () => JSON.stringify(sketchSchemaText(scenario)))
@@ -212,11 +212,11 @@ export async function checkPopulation(code: string, scenario: Scenario): Promise
 }
 
 /** Draws a cohort. A draw that doesn't fit the schema is repeated with another seed, at most 3 times. */
-export async function runPopulation(code: string, scenario: Scenario, n: number, seed: number): Promise<{ sketches: Sketch[]; facts: Fact[] }> {
+export async function runPopulation(code: string, scenario: Scenario, n: number, seed: number, timeoutMs?: number): Promise<{ sketches: Sketch[]; facts: Fact[] }> {
   let issues: string[] = [];
   for (let attempt = 0; attempt < 3; attempt++) {
     const s = (seed + attempt * 7919) >>> 0;
-    const d = await draw(code, scenario, n, s);
+    const d = await draw(code, scenario, n, s, timeoutMs);
     const fin = finish(scenario, d.sketches, s, n);
     if ("sketches" in fin) return { sketches: fin.sketches, facts: d.facts };
     issues = fin.issues;

@@ -330,13 +330,14 @@ export const refusedNote = (refused: { resource: string; reason: string }[]) =>
   `Aidbox refused ${refused.length} of this IG's files, so it stores these patients without checking them fully; the HL7 validator still checks everything. First one: ${refused[0]!.resource}: ${refused[0]!.reason}`;
 
 /** Before every run: both servers may have been restarted since the IG was added. */
-export async function prepareIg(cfg: ScenarioConfig, deps: Pick<IgDeps, "loadIg" | "putCanonical" | "validateResource"> = realDeps): Promise<string | undefined> {
+export async function prepareIg(cfg: ScenarioConfig, deps: Pick<IgDeps, "loadIg" | "putCanonical" | "validateResource"> = realDeps, o: { skipUpload?: boolean } = {}): Promise<string | undefined> {
   await deps.loadIg(sourcePath(cfg.igSource!));
   const wanted = [...Object.entries(cfg.profiles), ...Object.entries(cfg.multiProfiles ?? {}).flatMap(([t, urls]) => urls.map((u) => [t, u] as const))];
   for (const [resourceType, url] of wanted) {
     const issues = await deps.validateResource({ resourceType, meta: { profile: [url] } });
     if (issues.some((i) => i.messageId.startsWith("VALIDATION_VAL_PROFILE_UNKNOWN"))) throw new Error(`The validator doesn't know ${url}, even after loading the IG`);
   }
+  if (o.skipUpload) return undefined; // the validator part is done; nothing goes to Aidbox
   const refused = await upload(JSON.parse(readFileSync(join(dirOf(cfg.name), "aidbox.json"), "utf8")), deps);
   return refused.length ? refusedNote(refused) : undefined;
 }

@@ -32,14 +32,19 @@ export async function completeCode(backend: LlmBackend, role: LlmRole, user: str
   }
 }
 
-export async function writeBuilder(backend: LlmBackend, scenario: Scenario): Promise<string> {
+/** The text Claude gets when it writes the builder; the MCP guide reuses it, so the two can't drift apart. */
+export async function builderPrompt(scenario: Scenario): Promise<string> {
   const { $schema, ...schema } = z.toJSONSchema(scenario.sketchListSchema as z.ZodType) as any;
   const item = schema.properties.patients.items;
-  return completeCode(backend, "generator", (await template("codegen-user.md"))
+  return (await template("codegen-user.md"))
     .replace("{{extra}}", () => ("run" in item.properties ? "" : ", plus `mrn` (string), the patient's record number"))
     .replace("{{guide}}", () => scenario.systemPrompt)
     .replace("{{schema}}", () => JSON.stringify(item))
-    .replace("{{palette}}", () => JSON.stringify(scenario.palette)));
+    .replace("{{palette}}", () => JSON.stringify(scenario.palette));
+}
+
+export async function writeBuilder(backend: LlmBackend, scenario: Scenario): Promise<string> {
+  return completeCode(backend, "generator", await builderPrompt(scenario));
 }
 
 export interface BuilderFailure { sketch: Sketch; issues: ValidationIssue[] }

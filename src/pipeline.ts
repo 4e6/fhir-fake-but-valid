@@ -8,6 +8,7 @@ import type {
 import { isCohortMode } from "./types.ts";
 import type { Scenario, Sketch } from "./scenarios.ts";
 import type { Fact } from "./population.ts";
+import { exportRun } from "./exportRun.ts";
 import type { SavedGenerator } from "./generatorCache.ts";
 import type { BuilderFailure, BuildResult } from "./builder.ts";
 
@@ -25,7 +26,7 @@ export interface Deps {
   writePopulation(backend: LlmBackend, scenario: Scenario): Promise<string>;
   checkPopulation(code: string, scenario: Scenario): Promise<string[]>;
   repairPopulation(backend: LlmBackend, scenario: Scenario, code: string, problems: string[]): Promise<string>;
-  runPopulation(code: string, scenario: Scenario, n: number, seed: number): Promise<{ sketches: Sketch[]; facts: Fact[] }>;
+  runPopulation(code: string, scenario: Scenario, n: number, seed: number, timeoutMs?: number): Promise<{ sketches: Sketch[]; facts: Fact[] }>;
   loadGenerator(scenario: Scenario): Promise<SavedGenerator | undefined>;
   saveGenerator(scenario: Scenario, g: { population: string; builder: string }): Promise<void>;
   forgetGenerator(scenario: Scenario): Promise<void>;
@@ -42,7 +43,7 @@ export interface Deps {
   >;
   preload(paths: string[]): Promise<void>;
   /** IGs added by the user: loads it into the validator and Aidbox; returns a note for the user if Aidbox refused part of it. */
-  prepareIg(scenario: ScenarioConfig): Promise<string | undefined>;
+  prepareIg(scenario: ScenarioConfig, o?: { skipUpload?: boolean }): Promise<string | undefined>;
   deleteRefs(refs: LoadedRef[]): Promise<number>;
 }
 
@@ -63,7 +64,7 @@ export async function defaultDeps(): Promise<Deps> {
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
-    checkAidbox: ai.checkAidbox, loadBundle: ai.loadBundle, preload: ai.preload, prepareIg: ig.prepareIg, deleteRefs: ai.deleteRefs,
+    checkAidbox: ai.checkAidbox, loadBundle: ai.loadBundle, preload: ai.preload, prepareIg: (c, o) => ig.prepareIg(c, undefined, o), deleteRefs: ai.deleteRefs,
   };
   return realDeps;
 }
@@ -96,8 +97,10 @@ export interface StageCount { errors: number; distinctErrors: number }
 export interface Summary {
   scenario: string; mode: GeneratorMode; n: number; backend: string; models: Record<string, string>;
   finished: boolean; status: "running" | "done" | "failed"; failReason?: string;
-  /** Instant mode: the seed the cohort was drawn from. */
+  /** Instant and agent mode: the seed the cohort was drawn from. */
   seed?: number;
+  /** Agent mode: patients that had no errors (written to Aidbox only when `load` was set). */
+  valid?: number;
   planned: number; loaded: number; failed: number; seconds: number; usage: Usage;
   /** Per stage: patients that reached it and their own counts; `carried` adds each finished patient's last count to stages it never reached, so stages are comparable over the same patients. */
   stages: Record<string, { reached: number; errors: number; distinctErrors: number;
@@ -110,6 +113,9 @@ export interface Summary {
 
 export interface StartOpts {
   scenario: string; n: number; k?: number; mode?: GeneratorMode;
+  /** Agent mode: the functions to run, whether to write valid patients to Aidbox, and the seed (default: a new one). */
+  generator?: { name: string; version: number; population: string; builder: string };
+  load?: boolean; seed?: number;
   onEvent?: (e: import("./types.ts").RunEvent) => void;
   deps?: Deps;
   /** Tests only: where run dirs go. */
@@ -148,10 +154,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
   const finished = new Map<string, number>(); // patient -> repairs used
   const sketches: Sketch[] = [];
   const loadedList: { patientId: string; refs: LoadedRef[]; link?: string }[] = [];
-  let loaded = 0, failed = 0;
+  let loaded = 0, failed = 0, valid = 0;
   let aborted = false;
   let failReason: string | undefined;
-  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!; // instant mode: a new cohort every run
+  const seed = opts.seed ?? crypto.getRandomValues(new Uint32Array(1))[0]!; // a new cohort every run unless the caller fixes it
   let backendName = "?";
   let models: Record<string, string> = { ...config.models };
 
@@ -176,7 +182,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     return {
       scenario: opts.scenario, mode, n: opts.n, backend: backendName, models,
       finished: done, status: !done ? "running" : failReason ? "failed" : "done", ...(failReason ? { failReason } : {}),
-      ...(mode === "instant" ? { seed } : {}), planned: sketches.length, loaded, failed, seconds: seconds(), usage: { ...totalUsage }, stages, latest, repairsUsed,
+      ...(mode === "instant" || mode === "agent" ? { seed } : {}), ...(mode === "agent" ? { valid } : {}), planned: sketches.length, loaded, failed, seconds: seconds(), usage: { ...totalUsage }, stages, latest, repairsUsed,
     };
   }
   const saveSummary = (done: boolean) => { const s = summary(done); write("summary.json", s); return s; };
@@ -190,25 +196,32 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
   try {
     const deps = opts.deps ?? (await defaultDeps());
-    const backend0 = await deps.selectBackend();
+    // Agent runs make no LLM call at all: the user's agent wrote the code.
+    const backend0: LlmBackend = mode === "agent"
+      ? { name: "agent", complete: async () => { throw new Error("Agent runs make no LLM calls"); } }
+      : await deps.selectBackend();
+    const agent = mode === "agent" ? opts.generator : undefined;
+    if (mode === "agent" && !agent) throw new Error("An agent run needs a generator");
+    const writes = mode !== "agent" || !!opts.load; // does this run write to Aidbox?
     const scenario = await deps.loadScenario(opts.scenario);
     backendName = backend0.name;
-    log.emit({ type: "run_started", scenario: opts.scenario, title: scenario.config.title, mode, n: opts.n, backend: backendName, models: config.models });
+    log.emit({ type: "run_started", scenario: opts.scenario, title: scenario.config.title, mode, n: opts.n, backend: backendName, models: config.models,
+      ...(agent ? { generator: { name: agent.name, version: agent.version }, load: writes } : {}) });
 
     // Preflight, before any LLM call.
-    try { await deps.checkAidbox(); } catch (e) { throw new Error(msg(e)); }
+    if (writes) try { await deps.checkAidbox(); } catch (e) { throw new Error(msg(e)); }
     try { await deps.validateBundle({ resourceType: "Bundle", type: "transaction", entry: [] }); }
     catch (e) { throw new Error(isValidatorDown(e) ? `Validator is not reachable: ${msg(e)}` : `Validator preflight failed: ${msg(e)}`); }
     if (scenario.config.igSource) {
-      const note = await deps.prepareIg(scenario.config);
+      const note = await deps.prepareIg(scenario.config, { skipUpload: !writes });
       if (note) log.emit({ type: "note", text: note });
-    } else {
+    } else if (writes) {
       try { await deps.preload(scenario.config.aidboxPreload ?? []); }
       catch (e) { throw new Error(`Aidbox refused the scenario's preload: ${msg(e)}`); }
     }
 
     // LLM calls go through the semaphore and the usage log.
-    const sem = new Semaphore(opts.k ?? (isCohortMode(mode) ? config.codeModeConcurrency : config.concurrency[backend0.name]) ?? 3);
+    const sem = new Semaphore(opts.k ?? (isCohortMode(mode) ? config.codeModeConcurrency : config.concurrency[backend0.name as "api"]) ?? 3);
     const backend: LlmBackend = {
       name: backend0.name,
       async complete(req: LlmRequest): Promise<LlmResponse> {
@@ -266,9 +279,9 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     }
 
     type DoneExtra = { stage?: string; reason?: string; link?: string };
-    function finishPatient(pid: string, rounds: number, status: "loaded" | "failed", extra: DoneExtra = {}) {
+    function finishPatient(pid: string, rounds: number, status: "loaded" | "failed" | "valid", extra: DoneExtra = {}) {
       finished.set(pid, rounds);
-      if (status === "loaded") loaded++; else failed++;
+      if (status === "loaded") loaded++; else if (status === "valid") valid++; else failed++;
       log.emit({ type: "patient_done", patientId: pid, status, rounds, ...extra });
       saveSummary(false);
     }
@@ -328,7 +341,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
             const c = record(pid, k, issues, bundle);
             lastIssues.set(pid, issues);
             log.emit({ type: "round", patientId: pid, round: k, errors: c.errors, distinctErrors: c.distinctErrors, warnings: c.warnings });
-            if (c.errors === 0 && !aborted) { stage = "load"; await load(pid, k, bundle); }
+            if (c.errors === 0 && !aborted) {
+              if (agent && !opts.load) return finishPatient(pid, k, "valid");
+              stage = "load"; await load(pid, k, bundle);
+            }
           } catch (e) {
             if (isValidatorDown(e)) return fail(`Validator became unreachable: ${msg(e)}`);
             finishPatient(pid, k, "failed", { stage, reason: msg(e) });
@@ -336,6 +352,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         })));
         todo = todo.filter((s) => !finished.has(s.id));
         if (!todo.length || aborted) return;
+        if (agent) { // the user's agent fixes its own code; nothing here repairs it
+          for (const s of todo) finishPatient(s.id, k, "failed", { stage: "validate", reason: `${last.get(s.id)!.errors} errors` });
+          return;
+        }
         if (k < config.maxRepairs) {
           log.emit({ type: "builder", round: k + 1, status: "repairing" });
           try {
@@ -451,6 +471,12 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         }
       }
       check();
+      if (!(await drawCohort())) return undefined;
+      return { builder: builderCode }; // boxed: an async function would otherwise wait for the builder to be written
+    }
+
+    /** Runs the patient module for this run's cohort and announces it. False when that failed (the run is then failed). */
+    async function drawCohort(): Promise<boolean> {
       writeFileSync(join(dir, "population.mjs"), population);
       try {
         const drawn = await deps.runPopulation(population, scenario, opts.n, seed);
@@ -458,11 +484,11 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         write("plan.json", sketches);
         log.emit({ type: "facts", facts: drawn.facts, reused: !fresh });
         log.emit({ type: "plan_ready", patients: sketches.map((s) => ({ id: s.id, name: nameOf(s) })) });
+        return true;
       } catch (e) {
         fail(`Making the patients failed: ${msg(e)}`);
-        return undefined;
+        return false;
       }
-      return { builder: builderCode }; // boxed: an async function would otherwise wait for the builder to be written
     }
 
     /**
@@ -532,7 +558,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     }
     const plan = (b: LlmBackend, s: Scenario, n: number) => (mode === "code" ? deps.planPatientsParallel(b, s, n) : deps.planPatients(b, s, n));
     let planError: string | undefined;
-    if (mode === "instant") {
+    if (agent) {
+      population = agent.population;
+      if (await drawCohort()) firstCode = Promise.resolve(agent.builder);
+    } else if (mode === "instant") {
       firstCode = (await instantCohort())?.builder;
     } else {
       try {
@@ -547,14 +576,18 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         if (!(e instanceof Aborted)) planError = msg(e); // patients already planned still finish
       }
     }
-    if (firstCode && sketches.length) running.push(processCohort(sketches.sort((a, b) => a.id.localeCompare(b.id)), firstCode, mode === "instant" && !fresh));
+    if (firstCode && sketches.length) running.push(processCohort(sketches.sort((a, b) => a.id.localeCompare(b.id)), firstCode, (mode === "instant" || !!agent) && !fresh));
     await Promise.all(running);
     if (mode === "instant" && cohortCode) await saveIfSound(cohortCode, !fresh);
     if (planError) fail(`Planning failed after ${sketches.length} of ${opts.n} patients: ${planError}`);
     if (!failReason && sketches.length === 0) fail("The planner returned no patients");
     models = { ...config.models };
+    // Before run_done, so an agent that sees the run end finds the files. A failed export is news, not a failed run.
+    if (agent && !failReason) {
+      try { exportRun(dir); } catch (e) { log.emit({ type: "note", text: `The result files could not be written: ${msg(e)}` }); }
+    }
     const s = saveSummary(true);
-    if (!failReason) log.emit({ type: "run_done", loaded, failed, seconds: s.seconds, usage: s.usage });
+    if (!failReason) log.emit({ type: "run_done", loaded, failed, ...(agent ? { valid } : {}), seconds: s.seconds, usage: s.usage });
     if (failReason) throw new Error(failReason);
     return s;
   } catch (e) {

@@ -5,8 +5,9 @@ import { isSafeRunId, isTerminal, readEvents, type RunLog } from "./events.ts";
 import { GENERATOR_MODES, maxPatients } from "./types.ts";
 import { checkConnections, type Connection } from "./connections.ts";
 import * as realIgs from "./igs.ts";
-import { defaultDeps, startRun, type Deps } from "./pipeline.ts";
+import { defaultDeps, startRun, type Deps, type StartOpts } from "./pipeline.ts";
 import type { RunEvent } from "./types.ts";
+import type { McpApi } from "./mcp.ts";
 
 export interface ServerOpts {
   port?: number;
@@ -14,7 +15,7 @@ export interface ServerOpts {
   runsDir?: string;
   /** Tests only. */
   connections?: () => Promise<Connection[]>;
-  igs?: Pick<typeof realIgs, "listIgs" | "startLoad" | "startUpload" | "startCreate" | "startPrepare">;
+  igs?: Pick<typeof realIgs, "listIgs" | "startLoad" | "startUpload" | "startCreate" | "startPrepare"> & { readIg?: typeof realIgs.readIg };
 }
 
 const json = (data: unknown, status = 200) =>
@@ -45,22 +46,39 @@ export function createServer(opts: ServerOpts = {}) {
   }
 
   /** Runs and IG jobs take turns: both use the one validator, and loading an IG changes it. */
-  const busy = () => active ? json({ error: "A run is active; wait until it ends.", runId: active }, 409)
-    : igJob ? json({ error: "An IG is being prepared; wait until that's done.", igId: igJob }, 409) : undefined;
+  const busyInfo = () => active ? { error: "A run is active; wait until it ends.", runId: active }
+    : igJob ? { error: "An IG is being prepared; wait until that's done.", igId: igJob } : undefined;
+  const busy = () => { const b = busyInfo(); return b ? json(b, 409) : undefined; };
 
-  function startIgJob(begin: () => realIgs.Job): Response {
-    const no = busy();
-    if (no) return no;
+  /** Starts an IG job unless something else is using the validator; used by the page's routes and the MCP tools. */
+  function beginIg(begin: () => realIgs.Job): { id: string } | { error: string; status: number } {
+    const no = busyInfo();
+    if (no) return { error: no.error, status: 409 };
     try {
       const job = begin();
       const id = (igJob = job.record.id);
       job.done.then(() => {}, () => {}).finally(() => { if (igJob === id) igJob = undefined; });
-      return json({ id }, 202);
+      return { id };
     } catch (e) {
-      if (e instanceof realIgs.BadRequest) return json({ error: e.message }, 400);
+      if (e instanceof realIgs.BadRequest) return { error: e.message, status: 400 };
       throw e;
     }
   }
+  function startIgJob(begin: () => realIgs.Job): Response {
+    const r = beginIg(begin);
+    return "error" in r ? json({ error: r.error, ...(r.status === 409 ? busyInfo() : {}) }, r.status) : json({ id: r.id }, 202);
+  }
+
+  /** Starts a run and records it as the active one. The caller has checked that nothing is busy. */
+  function beginRun(o: Omit<StartOpts, "runsDir">) {
+    const run = startRun({ ...o, runsDir: opts.runsDir });
+    active = latest = run.runId;
+    live.set(run.runId, run.log);
+    run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });
+    return run;
+  }
+
+  const mcpApi: McpApi = { deps: getDeps, runsDir, igs: { readIg: realIgs.readIg, ...igs }, busy: busyInfo, beginRun, beginIg, scenarios: async () => (await getDeps()).listScenarios() };
 
   function listRuns() {
     if (!existsSync(runsDir)) return [];
@@ -145,11 +163,17 @@ export function createServer(opts: ServerOpts = {}) {
         if (typeof body?.scenario !== "string" || !names.includes(body.scenario)) return json({ error: `unknown scenario; available: ${names.join(", ")}` }, 400);
         const late = busy(); // re-check after awaits
         if (late) return late;
-        const run = startRun({ scenario: body.scenario, n, k, mode, deps, runsDir: opts.runsDir });
-        active = latest = run.runId;
-        live.set(run.runId, run.log);
-        run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });
+        const run = beginRun({ scenario: body.scenario, n, k, mode, deps });
         return json({ runId: run.runId }, 201);
+      }
+
+      if (path === "/mcp") {
+        // The user's agent talks to us here. Same checks as the page's POSTs: a web page must not be able to drive it.
+        if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
+        if (req.method !== "POST") return new Response("This server is stateless: send POST requests", { status: 405, headers: { allow: "POST" } });
+        srv.timeout(req, 0); // run_generator waits for a run
+        try { return await (await import("./mcp.ts")).handleMcp(req, mcpApi); }
+        catch (e) { return json({ error: `The MCP part could not start: ${e instanceof Error ? e.message : e}` }, 500); }
       }
 
       if (req.method === "GET" && path === "/api/igs") return json({ job: igJob ?? null, igs: igs.listIgs() });

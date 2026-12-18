@@ -25,11 +25,12 @@ export interface ValidationIssue {
 /** How the first draft is written. "guided": IG guide + verified codes in the prompt. "memory": only the profile URLs, so
  *  the draft shows what the LLM knows by itself; repairs always get the guide. "code": the LLM writes one function that
  *  builds every patient's Bundle, and repairs fix that function. "instant": like "code", but Claude also writes the function
- *  that invents the patients, once per scenario; later runs reuse both and call no LLM. */
-export type GeneratorMode = "guided" | "memory" | "code" | "instant";
+ *  that invents the patients, once per scenario; later runs reuse both and call no LLM. "agent": the user's own agent supplies both
+ *  functions over MCP; no LLM call, no repairs, and it isn't offered by POST /api/runs or the CLI. */
+export type GeneratorMode = "guided" | "memory" | "code" | "instant" | "agent";
 export const GENERATOR_MODES: GeneratorMode[] = ["guided", "memory", "code", "instant"];
 /** Modes where one function builds the whole cohort, so the cohort is handled together instead of patient by patient. */
-export const isCohortMode = (mode: GeneratorMode) => mode === "code" || mode === "instant";
+export const isCohortMode = (mode: GeneratorMode) => mode === "code" || mode === "instant" || mode === "agent";
 /** Patients per run. Cohort modes don't pay for each patient, so they can go further. */
 export const maxPatients = (mode: GeneratorMode) => (isCohortMode(mode) ? 500 : 200);
 
@@ -93,14 +94,16 @@ export interface LlmRequest {
 }
 export interface LlmResponse { text: string; json?: unknown; stopReason: string; usage: Usage }
 export interface LlmBackend {
-  name: "api" | "claude-code";
+  name: "api" | "claude-code" | "agent";
   complete(req: LlmRequest): Promise<LlmResponse>;
 }
 
 export interface LoadedRef { resourceType: string; id: string }
 
 export type RunEventBody =
-  | { type: "run_started"; scenario: string; title: string; mode: GeneratorMode; n: number; backend: string; models: Record<LlmRole, string> }
+  | { type: "run_started"; scenario: string; title: string; mode: GeneratorMode; n: number; backend: string; models: Record<LlmRole, string>;
+      /** Agent mode: which saved generator, and whether valid patients are written to Aidbox. */
+      generator?: { name: string; version: number }; load?: boolean }
   /** Sent once per planner chunk; patients accumulate. */
   | { type: "plan_ready"; patients: { id: string; name: string }[] }
   /** Cohort modes: what is happening to the shared builder function. round 0 = first version. In instant mode "writing" covers both functions. */
@@ -110,9 +113,9 @@ export type RunEventBody =
   | { type: "raw"; patientId: string; errors: number; distinctErrors: number; warnings: number }
   | { type: "normalized"; patientId: string; round: number; fixes: string[] }
   | { type: "round"; patientId: string; round: number; errors: number; distinctErrors: number; warnings: number }
-  | { type: "patient_done"; patientId: string; status: "loaded" | "failed"; rounds: number; stage?: string; reason?: string; link?: string }
+  | { type: "patient_done"; patientId: string; status: "loaded" | "failed" | "valid"; rounds: number; stage?: string; reason?: string; link?: string }
   /** Something the user should know that doesn't stop the run. */
   | { type: "note"; text: string }
   | { type: "run_failed"; reason: string }
-  | { type: "run_done"; loaded: number; failed: number; seconds: number; usage: Usage };
+  | { type: "run_done"; loaded: number; failed: number; /** Agent mode without loading: patients with no errors. */ valid?: number; seconds: number; usage: Usage };
 export type RunEvent = RunEventBody & { runId: string; ts: string };

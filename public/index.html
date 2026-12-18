@@ -111,8 +111,8 @@
   <div class="controls">
     <label class="wide">IG and patients <select id="scenario"></select></label>
     <label class="how">How they are made <select id="mode">
-      <option value="code">Claude writes a generator (1 minute)</option>
-      <option value="instant" title="The first run of an IG takes 1 to 3 minutes: Claude writes the generator, then it is saved.">Reuse the saved generator (seconds)</option>
+      <option value="code">Claude writes a generator (30 seconds)</option>
+      <option value="instant" title="The first run of an IG takes 1 to 2 minutes: Claude writes the generator, then it is saved.">Reuse the saved generator (seconds)</option>
       <option value="memory">Claude from memory, no help (minutes)</option>
       <option value="guided">Claude, given the IG's rules (minutes)</option>
     </select></label>
@@ -370,7 +370,7 @@ function renderStatus() {
     if (state.failed || !parts.length) parts.push(state.failed + " failed");
     msg = "Done in " + t + ": " + parts.join(", ");
   }
-  else if (!state.planned) msg = (state.mode === "instant" ? (state.builder && state.builder.status === "writing" ? "Claude is writing the patient generator and the FHIR builder (1 to 3 minutes, once per IG)... " : "Making patients... ") : "Planning patients... ") + t;
+  else if (!state.planned) msg = (state.mode === "instant" ? (state.builder && state.builder.status === "writing" ? "Claude is writing the patient generator and the FHIR builder (1 to 2 minutes, once per IG)... " : "Making patients... ") : "Planning patients... ") + t;
   else {
     const finished = state.loaded + state.valid + state.failed;
     msg = (isCohortMode(state.mode) ? (state.mode === "instant" ? "Drawing, building and validating: " : "Planning, building and validating: ") : "Generating and validating: ") + finished + " of " + state.n + " patients finished... " + t;

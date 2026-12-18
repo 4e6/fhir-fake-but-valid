@@ -25,7 +25,7 @@ function auth(): string {
 
 const down = (e: unknown) =>
   new AidboxUnavailableError(
-    `Aidbox at ${config.aidboxUrl} is unreachable (${(e as Error).message}). Start it with: cd aidbox && docker compose up -d`,
+    `Aidbox at ${config.aidboxPublicUrl} is unreachable (${(e as Error).message}). Start it with: cd aidbox && docker compose up -d`,
   );
 
 async function call(method: string, path: string, body?: Json, timeoutMs = config.serviceTimeoutMs): Promise<Response> {
@@ -79,7 +79,7 @@ export async function loadBundle(bundle: Bundle) {
     if (!m) continue;
     refs.push({ resourceType: m[1]!, id: m[2]! });
     if (m[1] === "Patient" && !patientLink) {
-      patientLink = `${config.aidboxUrl}/ui/console#/resource-types/Patient/${m[2]}`;
+      patientLink = `${config.aidboxPublicUrl}/ui/console#/resource-types/Patient/${m[2]}`;
     }
   }
   return { ok: true as const, refs, ...(patientLink ? { patientLink } : {}) };

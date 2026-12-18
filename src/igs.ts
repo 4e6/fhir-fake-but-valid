@@ -132,7 +132,7 @@ async function openIg(r: IgRecord, pkg: Package, source: string, deps: IgDeps): 
   const ig = new Ig(pkg);
   for (const d of ig.deps) { // brought in indirectly; only visible once the validator has downloaded it
     try { checkManifest({ name: d.manifest.name, version: d.manifest.version }); }
-    catch (e) { throw new Error(`${msg(e)}. Restart the validator (bun run validator) before the next run of the built-in scenario`); }
+    catch (e) { throw new Error(`${msg(e)}. Restart the validator (${config.advice.validatorRestart}) before the next run of the built-in scenario`); }
   }
   const profiles = ig.profiles();
   if (!profiles.length) throw new Error("This IG has no profiles on resources, so there is nothing to generate");

@@ -13,6 +13,24 @@ bun run validator                        # HL7 validator on :8099 with US Core +
 bun run start                            # web page on http://localhost:3000
 ```
 
+### Run it in Docker or OrbStack instead
+
+Needs only Docker, plus an Aidbox on :8080 (from `aidbox/`, as above, or your own). In the project folder:
+
+```sh
+cp .env.example .env      # then paste a token from `claude setup-token` into it
+mkdir -p runs igs generators
+docker compose up -d      # the first time it builds two images and downloads FHIR packages: a few minutes
+```
+
+The page and MCP are on http://localhost:3000, as without containers. If `bun run start` already uses that port, stop it or set `APP_PORT=3001` in `.env`. The validator isn't published, so it doesn't clash with `bun run validator`.
+
+- Runs, IGs and saved generators stay in this folder, shared with the version outside Docker; don't run both at once on the same folder. The paths MCP tools return are valid on your computer. To load an IG from a file through MCP, copy it into `igs/` first.
+- Without a token, everything that makes no Claude call works: saved generators and your own agent through MCP.
+- Code written by Claude or an agent runs in the `sandbox` container, without network, secrets, project folders or anything it could write to. If that container is down, runs fail; the code never runs elsewhere.
+- Run `docker compose` from this folder: the file uses `${PWD}`. After changing the code: `docker compose up -d --build`.
+- `docker compose exec app bun test` also tests what code can do in the sandbox. Terminal commands work the same way: `docker compose exec app bun run src/cli.ts cleanup <run id>`.
+
 The strip at the top of the page shows the four things a run needs (Claude, the validator, the terminology server, Aidbox) and whether each one works; open it for details and fixes.
 
 Or from the terminal:
@@ -28,7 +46,7 @@ bun test                                 # NET=1 bun test also calls the validat
 ```
 
 **First draft** (`--mode`, or the second dropdown on the page):
-- `code` (page default, fastest): the LLM plans the patients and writes one function that builds every Bundle; an error is fixed in the function, for everyone at once. 5 to 10 patients take about 20 to 30 s with Sonnet 5.5. With Opus 5.5, 50 diabetes patients took 63 s and about $1, against 20 minutes and about $11 in `guided` mode. Up to 500 patients. The function is saved as `builder.v<k>.mjs` in the run folder. It runs in a separate process with no environment and a time limit; on macOS also without network, file writes, other processes or your home folder. **On other systems it isn't sandboxed.**
+- `code` (page default, fastest): the LLM plans the patients and writes one function that builds every Bundle; an error is fixed in the function, for everyone at once. 5 to 10 patients take about 20 to 30 s with Sonnet 5.5. With Opus 5.5, 50 diabetes patients took 63 s and about $1, against 20 minutes and about $11 in `guided` mode. Up to 500 patients. The function is saved as `builder.v<k>.mjs` in the run folder. It runs in a separate process with no environment and a time limit; on macOS also without network, file writes, other processes or your home folder. In Docker it runs in a container of its own with the same limits. **On other systems, outside Docker, it isn't sandboxed.**
 - `instant`: the first run of a scenario takes 1 to 2 minutes, while Claude writes two functions: one that invents patients (with seeded randomness, so "about 30%" holds exactly) and the builder from `code` mode. After a check (2,000 invented patients, then the builder on 50 new ones through the validator) they are saved in `generators/<scenario>/saved.json` (git-ignored, one per checkout). Every later run draws new, different patients from them with no Claude call, unless the validator finds an error that Claude then has to fix: 50 in a few seconds. Delete the file to have the functions written again. A changed scenario, guide or palette makes Claude write them again. Both functions run in the same sandbox as the `code` builder. Up to 500 patients.
 - `guided` (CLI default): the prompt holds the IG guide and codes verified on the terminology server. Drafts are usually valid first time.
 - `memory`: the LLM gets only the profile URLs, so you see what it knows by itself. Repairs always get the guide.
@@ -71,6 +89,6 @@ claude mcp add --transport http fake-but-valid http://localhost:3000/mcp
 | `run_generator` | 1 to 500 patients, validated, not repaired; `load=true` also writes the valid ones to Aidbox |
 | `get_run` | status, errors grouped by rule, and the files: `runs/<id>/plan.json`, `export/patients/*.json`, `export/resources.ndjson` |
 
-Limits: one run or IG job at a time (the page shares the validator, and the run shows on the page); versions are never overwritten and nothing can be deleted; the code runs in the sandbox, which only isolates on macOS; `resources.ndjson` ids are the bundles' uuids, not Aidbox's (see `loaded.json`).
+Limits: one run or IG job at a time (the page shares the validator, and the run shows on the page); versions are never overwritten and nothing can be deleted; the code runs in the sandbox, which only isolates on macOS and in Docker; `resources.ndjson` ids are the bundles' uuids, not Aidbox's (see `loaded.json`).
 
 To build in a scenario with hand-written instructions instead, put a folder in `scenarios/` (config, population text, palette), a prompt in `prompts/` and a sketch schema in `src/scenarios.ts`, and start the validator with the IG.

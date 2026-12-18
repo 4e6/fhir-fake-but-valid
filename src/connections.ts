@@ -40,7 +40,7 @@ export function looksValidated(outcome: Json): boolean {
 }
 
 async function checkValidator(): Promise<Finding> {
-  const fix = "Start it with: bun run validator (ready in about 15 s)";
+  const fix = `Start it with: ${config.advice.validator} (ready in about 15 s; the first start downloads packages and takes minutes)`;
   const scenarios = await Promise.all((await listBuiltIn()).map((s) => loadScenario(s.name)));
   const wanted = scenarios.flatMap((s) => Object.entries(s.config.profiles));
   const bundle = {
@@ -56,10 +56,10 @@ async function checkValidator(): Promise<Finding> {
     if (!res.ok || !looksValidated(outcome)) return { state: "down", detail: "Something else is answering on this address", fix };
     const missing = missingProfiles(wanted.map(([, p]) => p), outcome);
     const lacking = scenarios.filter((s) => Object.values(s.config.profiles).some((p) => missing.includes(p))).map((s) => s.config.title);
-    if (lacking.length) return { state: "down", detail: `Running, but without the IG for: ${lacking.join(", ")}`, fix: "Stop it and start it again with: bun run validator" };
+    if (lacking.length) return { state: "down", detail: `Running, but without the IG for: ${lacking.join(", ")}`, fix: `Stop it and start it again with: ${config.advice.validatorRestart}` };
     return { state: "ok", detail: `Profiles loaded for both built-in IGs; yours are loaded when a run starts` };
   } catch (e) {
-    if (isTimeout(e)) return { state: "warn", detail: `No answer within ${TIMEOUT_MS / 1000} s; it may be busy with a run`, fix: "If no run is active, restart it: bun run validator" };
+    if (isTimeout(e)) return { state: "warn", detail: `No answer within ${TIMEOUT_MS / 1000} s; it may be busy with a run`, fix: `If no run is active, restart it: ${config.advice.validatorRestart}` };
     return { state: "down", detail: "Not running", fix };
   }
 }
@@ -71,7 +71,7 @@ async function checkAidboxConnection(): Promise<Finding> {
   } catch (e) {
     const detail = (e as Error).message;
     if (detail.includes("is unreachable")) return { state: "down", detail: "Not running, or not answering", fix: "Start it with: cd aidbox && docker compose up -d" };
-    return { state: "down", detail, fix: `Check BOX_ROOT_CLIENT_SECRET in aidbox/docker-compose.yaml, and the license at ${config.aidboxUrl}` };
+    return { state: "down", detail, fix: `Check BOX_ROOT_CLIENT_SECRET in aidbox/docker-compose.yaml, and the license at ${config.aidboxPublicUrl}` };
   }
 }
 
@@ -109,11 +109,13 @@ export function lastClaudeCall(runsDir: string): { at: number; error?: string } 
 const USAGE_WINDOW_MS = 5 * 3600_000;
 
 export function claudeFinding(status: Json, last: { at: number; error?: string } | undefined, now = Date.now()): Finding {
-  if (!status?.loggedIn) return { state: "down", detail: "Not logged in", fix: "Run: claude auth login" };
+  if (!status?.loggedIn) return { state: "down", detail: "Not logged in", fix: config.advice.claudeLogin };
   if (last?.error && now - last.at < USAGE_WINDOW_MS) {
     const min = Math.max(0, Math.round((now - last.at) / 60_000));
     return { state: "warn", detail: `Logged in, but the last call, ${min} min ago, failed: ${last.error}`, fix: "If it's a usage limit, wait until it resets. This clears after the next successful call." };
   }
+  // With a token from the environment, "logged in" only means that there is one.
+  if (status.authMethod === "oauth_token" && (!last || last.error)) return { state: "warn", detail: "A token is set, but no call has used it successfully yet", fix: "Start a run. If it fails to sign in, make a new token with: claude setup-token" };
   return { state: "ok", detail: `Logged in${last && !last.error ? "; the last call worked" : ""}` };
 }
 
@@ -135,9 +137,9 @@ export async function checkConnections(runsDir = config.runsDir): Promise<Connec
     return { ...info, ...finding, ms: Date.now() - t };
   };
   return Promise.all([
-    run({ id: "claude", name: "Claude", purpose: "Plans the patients, writes the FHIR and fixes errors", address: "Claude Code on this computer" }, () => checkClaude(runsDir)),
+    run({ id: "claude", name: "Claude", purpose: "Plans the patients, writes the FHIR and fixes errors", address: `Claude Code ${config.inContainer ? "in the app's container" : "on this computer"}` }, () => checkClaude(runsDir)),
     run({ id: "validator", name: "HL7 validator", purpose: "Checks every patient against the IG's profiles", address: config.validatorUrl }, checkValidator),
     run({ id: "terminology", name: "Terminology server", purpose: "Tells the validator which codes and names are real", address: config.txUrl }, checkTerminology),
-    run({ id: "aidbox", name: "Aidbox", purpose: "Stores the finished patients", address: config.aidboxUrl }, checkAidboxConnection),
+    run({ id: "aidbox", name: "Aidbox", purpose: "Stores the finished patients", address: config.aidboxPublicUrl }, checkAidboxConnection),
   ]);
 }

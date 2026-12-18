@@ -1,0 +1,10 @@
+# Only what's listed is sent to the build: no secrets, runs or IGs can end up in an image.
+*
+!package.json
+!bun.lock
+!tsconfig.json
+!src
+!public
+!prompts
+!scenarios
+!test

@@ -147,7 +147,7 @@ export function createServer(opts: ServerOpts = {}) {
   }
 
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: config.bindHost,
     port: opts.port ?? config.port,
     maxRequestBodySize: 64 * 1024 * 1024, // an uploaded IG package
     idleTimeout: 120, // seconds; SSE also gets keep-alive comments every 10 s

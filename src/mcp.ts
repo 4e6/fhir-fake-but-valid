@@ -82,7 +82,7 @@ function buildServer(api: McpApi) {
     else {
       const path = resolve(file!);
       if (!/\.(tgz|gz)$/i.test(path)) return bad("The file must end in .tgz or .gz.");
-      let st; try { st = lstatSync(path); } catch { return bad(`No file at ${path}.`); }
+      let st; try { st = lstatSync(path); } catch { return bad(`No file at ${path}.${config.inContainer ? ` The app runs in a container and only sees some folders: copy the file into ${config.igsDir} and give that path.` : ""}`); }
       if (st.isSymbolicLink() || !st.isFile()) return bad("The file must be a regular file, not a link or a folder.");
       if (st.size > 60_000_000) return bad("The file is over 60 MB.");
       const bytes = new Uint8Array(readFileSync(path));

@@ -17,6 +17,9 @@ test("Claude: logged out is down, a recent failed call is a warning, an old one 
   expect(limited.state).toBe("warn");
   expect(limited.detail).toContain("2 min ago, failed: You've hit your 5-hour limit");
   expect(limited.detail).not.toMatch(/a@b\.c|pro\b/); // the page is shown to others: no email, no plan
+  // Any token counts as logged in, even a wrong one, until a call has worked.
+  expect(claudeFinding({ loggedIn: true, authMethod: "oauth_token" }, undefined, now).state).toBe("warn");
+  expect(claudeFinding({ loggedIn: true, authMethod: "oauth_token" }, { at: now }, now).state).toBe("ok");
   expect(claudeFinding({ loggedIn: true }, { at: now - 6 * 3600_000, error: "x" }, now).state).toBe("ok");
 });
 

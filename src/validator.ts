@@ -38,7 +38,7 @@ async function post(path: string, body: Json, contentType = "application/fhir+js
     return await res.json();
   } catch (e) {
     throw new ValidatorUnavailableError(
-      `Validator at ${config.validatorUrl} is unreachable or not answering (${(e as Error).message}). Start it with: bun run validator`,
+      `Validator at ${config.validatorUrl} is unreachable or not answering (${(e as Error).message}). Start it with: ${config.advice.validator}`,
     );
   }
 }

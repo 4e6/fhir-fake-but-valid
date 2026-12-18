@@ -4,14 +4,29 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { config } from "./config.ts";
 
+export interface SandboxJob { files: Record<string, string>; entry: string; stdin: unknown; timeoutMs: number }
 export interface SandboxResult { stdout: string; stderr: string; exit: number | null; timedOut: boolean; timeoutMs: number }
+
+/** Hands the code to the sandbox container. There is no fallback: without it, the code doesn't run. */
+async function runInContainer(socket: string, job: SandboxJob): Promise<SandboxResult> {
+  let res: Response;
+  try {
+    res = await fetch("http://sandbox/run", { unix: socket, method: "POST", body: JSON.stringify(job), signal: AbortSignal.timeout(job.timeoutMs + 60_000) });
+  } catch (e) {
+    throw new Error(`The sandbox container isn't answering (${(e as Error).message}). Start it with: docker compose up -d sandbox`);
+  }
+  if (!res.ok) throw new Error(`The sandbox container failed: ${(await res.text()).slice(0, 500)}`);
+  return (await res.json()) as SandboxResult;
+}
 
 /**
  * Runs `entry` (one of `files`, written to a fresh folder) with `stdin` as JSON. Protections: own process, no
  * environment, a time limit, and on macOS no network, no writes and no reads from the home folder (except the Bun
- * binary, in case it's installed there). Elsewhere there is no such sandbox.
+ * binary, in case it's installed there). With SANDBOX_SOCKET set, a container of its own runs it instead (src/sandboxServer.ts).
+ * Elsewhere there is no such sandbox.
  */
 export async function runSandboxed(files: Record<string, string>, entry: string, stdin: unknown, timeoutMs = config.builderTimeoutMs): Promise<SandboxResult> {
+  if (config.sandboxSocket) return runInContainer(config.sandboxSocket, { files, entry, stdin, timeoutMs });
   const dir = mkdtempSync(join(tmpdir(), "fbv-builder-"));
   try {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);

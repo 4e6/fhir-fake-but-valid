@@ -1,0 +1,150 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { config, ROOT } from "./config.ts";
+import { isSafeRunId, isTerminal, readEvents, type RunLog } from "./events.ts";
+import { defaultDeps, startRun, type Deps } from "./pipeline.ts";
+import type { RunEvent } from "./types.ts";
+
+export interface ServerOpts {
+  port?: number;
+  deps?: Deps;
+  runsDir?: string;
+  /** Tests only. */
+  health?: () => Promise<{ validator: boolean; aidbox: boolean }>;
+}
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+
+async function reachable(url: string): Promise<boolean> {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(2000) }); // any HTTP answer means it is up
+    return true;
+  } catch { return false; }
+}
+
+export function createServer(opts: ServerOpts = {}) {
+  const runsDir = opts.runsDir ?? config.runsDir;
+  const live = new Map<string, RunLog>(); // runs started by this process
+  let active: string | undefined;
+  let latest: string | undefined;
+  const enc = new TextEncoder();
+
+  const getDeps = async () => opts.deps ?? (await defaultDeps());
+  const health = opts.health ?? (async () => {
+    const [validator, aidbox] = await Promise.all([reachable(config.validatorUrl), reachable(`${config.aidboxUrl}/health`)]);
+    return { validator, aidbox };
+  });
+
+  function sameOrigin(req: Request, server: { port?: number }): boolean {
+    const origin = req.headers.get("origin");
+    if (origin === null) return true; // curl and scripts; browsers always send Origin on cross-site POSTs
+    return origin === `http://127.0.0.1:${server.port}` || origin === `http://localhost:${server.port}`;
+  }
+
+  function listRuns() {
+    if (!existsSync(runsDir)) return [];
+    return readdirSync(runsDir)
+      .filter((d) => isSafeRunId(d) && statSync(join(runsDir, d)).isDirectory())
+      .sort().reverse()
+      .map((id) => {
+        let summary: unknown = null;
+        try { summary = JSON.parse(readFileSync(join(runsDir, id, "summary.json"), "utf8")); } catch { /* run still starting or killed */ }
+        return { id, summary };
+      });
+  }
+
+  function sse(req: Request, history: RunEvent[], log?: RunLog): Response {
+    let cleanup = () => {};
+    const stream = new ReadableStream({
+      start(ctrl) {
+        const send = (s: string) => { try { ctrl.enqueue(enc.encode(s)); } catch { cleanup(); } };
+        let closed = false;
+        const close = () => { if (!closed) { closed = true; cleanup(); try { ctrl.close(); } catch { /* already closed */ } } };
+        const sendEvent = (e: RunEvent) => { send(`data: ${JSON.stringify(e)}\n\n`); if (isTerminal(e)) close(); };
+        let unsub = () => {};
+        let timer: ReturnType<typeof setInterval> | undefined;
+        cleanup = () => { unsub(); if (timer) clearInterval(timer); };
+        send("retry: 3000\n\n");
+        // Subscribe first, then replay, so nothing falls between; dedupe by history length.
+        const seen = history.length;
+        const buffered: RunEvent[] = [];
+        let replaying = true;
+        if (log && !log.ended) {
+          unsub = log.subscribe((e) => { if (replaying) buffered.push(e); else sendEvent(e); });
+          timer = setInterval(() => send(": keep-alive\n\n"), 10_000);
+        }
+        for (const e of history.slice(0, seen)) { sendEvent(e); if (closed) return; }
+        replaying = false;
+        for (const e of buffered) { sendEvent(e); if (closed) return; }
+        if (!log || log.ended) close();
+        req.signal.addEventListener("abort", close);
+      },
+      cancel() { cleanup(); },
+    });
+    return new Response(stream, {
+      headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+    });
+  }
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: opts.port ?? config.port,
+    idleTimeout: 120, // seconds; SSE also gets keep-alive comments every 10 s
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const path = url.pathname;
+      const host = req.headers.get("host");
+      if (host !== `127.0.0.1:${srv.port}` && host !== `localhost:${srv.port}`) return json({ error: "bad host" }, 403);
+
+      if (req.method === "GET" && (path === "/" || path === "/index.html")) {
+        return new Response(Bun.file(join(ROOT, "public", "index.html")), { headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+      if (req.method === "GET" && path === "/api/health") return json(await health());
+      if (req.method === "GET" && path === "/api/scenarios") {
+        try { return json(await (await getDeps()).listScenarios()); }
+        catch (e) { return json({ error: String(e) }, 500); }
+      }
+      if (req.method === "GET" && path === "/api/runs") return json({ active: active ?? null, latest: latest ?? null, runs: listRuns() });
+
+      if (req.method === "POST" && path === "/api/runs") {
+        if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
+        if (active) return json({ error: "a run is already active", runId: active }, 409);
+        let body: any;
+        try { body = await req.json(); } catch { return json({ error: "body must be JSON" }, 400); }
+        const n = Number(body?.n);
+        const k = body?.k === undefined ? undefined : Number(body.k);
+        if (!Number.isInteger(n) || n < 1 || n > 200) return json({ error: "n must be an integer from 1 to 200" }, 400);
+        if (k !== undefined && (!Number.isInteger(k) || k < 1 || k > 32)) return json({ error: "k must be an integer from 1 to 32" }, 400);
+        const deps = await getDeps();
+        const names = (await deps.listScenarios()).map((s) => s.name);
+        if (typeof body?.scenario !== "string" || !names.includes(body.scenario)) return json({ error: `unknown scenario; available: ${names.join(", ")}` }, 400);
+        if (active) return json({ error: "a run is already active", runId: active }, 409); // re-check after awaits
+        const run = startRun({ scenario: body.scenario, n, k, deps, runsDir: opts.runsDir });
+        active = latest = run.runId;
+        live.set(run.runId, run.log);
+        run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });
+        return json({ runId: run.runId }, 201);
+      }
+
+      const m = path.match(/^\/api\/runs\/([^/]+)\/events$/);
+      if (req.method === "GET" && m) {
+        let id: string;
+        try { id = decodeURIComponent(m[1]!); } catch { return json({ error: "bad run id" }, 400); }
+        if (!isSafeRunId(id)) return json({ error: "bad run id" }, 400);
+        const log = live.get(id);
+        if (log) return sse(req, [...log.history], log);
+        const dir = resolve(runsDir, id);
+        if (!dir.startsWith(resolve(runsDir) + "/") || !existsSync(join(dir, "events.jsonl"))) return json({ error: "run not found" }, 404);
+        return sse(req, readEvents(dir));
+      }
+      return json({ error: "not found" }, 404);
+    },
+  });
+  return server;
+}
+
+if (import.meta.main) {
+  const s = createServer();
+  console.log(`Fake but Valid: http://127.0.0.1:${s.port}`);
+}

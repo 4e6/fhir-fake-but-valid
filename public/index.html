@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake but Valid</title>
+<style>
+  :root { --bg:#faf9f6; --ink:#1c1c1a; --mute:#6b6a65; --line:#dedcd5; --accent:#0b5cad; --bad:#b3261e; --good:#1b7a3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:20px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1280px; margin:0 auto; padding:24px 32px 48px; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:24px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:34px; letter-spacing:-0.01em; }
+  .tag { color:var(--accent); font-size:24px; font-weight:600; }
+  .mute { color:var(--mute); }
+  .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:20px 0 8px; }
+  select, input, button { font:inherit; padding:8px 12px; border:2px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); }
+  input[type=number] { width:100px; }
+  button { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  #banner { display:none; margin:12px 0; padding:14px 18px; border-radius:6px; font-weight:600; border:2px solid var(--bad); color:var(--bad); background:#fff; }
+  #banner.info { border-color:var(--accent); color:var(--accent); }
+  #status { margin:8px 0; color:var(--mute); min-height:1.4em; }
+  .hero { display:flex; align-items:flex-end; gap:40px; flex-wrap:wrap; margin:12px 0 8px; }
+  #count { font-size:200px; line-height:.95; font-weight:800; font-variant-numeric:tabular-nums; letter-spacing:-0.03em; }
+  #count.bad { color:var(--bad); } #count.good { color:var(--good); } #count.none { color:var(--mute); }
+  .heroLabel { font-size:26px; font-weight:600; } .heroSub { color:var(--mute); }
+  svg#chart { width:360px; height:140px; margin-left:auto; }
+  .grid { display:grid; grid-template-columns: 220px repeat(5, 110px) 1fr; align-items:center; column-gap:6px; }
+  .head { font-size:15px; color:var(--mute); font-weight:600; padding:8px 0; border-bottom:2px solid var(--line); line-height:1.2; }
+  .cell { padding:8px 0; border-bottom:1px solid var(--line); min-height:56px; display:flex; align-items:center; }
+  .pname { font-weight:600; } .pid { color:var(--mute); font-size:15px; margin-left:6px; }
+  .dot { width:46px; height:46px; display:inline-flex; align-items:center; justify-content:center; font-weight:700; font-size:20px; margin:0 auto; }
+  .dot.ok { border-radius:50%; background:var(--good); color:#fff; }
+  .dot.err { border-radius:6px; background:var(--bad); color:#fff; }
+  .dot.none { border-radius:50%; border:2px dashed var(--line); color:var(--mute); font-weight:400; }
+  .dot.carry { opacity:.4; }
+  .st { font-weight:700; } .st.loaded { color:var(--good); } .st.failed { color:var(--bad); } .st.work { color:var(--mute); font-weight:500; }
+  .why { display:block; font-size:14px; color:var(--bad); font-weight:400; max-width:420px; }
+  a { color:var(--accent); font-weight:600; }
+  .legend { margin-top:16px; font-size:15px; color:var(--mute); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Fake but Valid</h1><div class="tag">Fake patients, valid data.</div></div>
+    <div class="mute" id="meta"></div>
+  </header>
+
+  <div class="controls">
+    <select id="scenario" aria-label="Scenario"></select>
+    <label>Patients <input id="n" type="number" min="1" max="200" value="5"></label>
+    <button id="run">Run</button>
+    <select id="past" aria-label="Past runs"><option value="">Open a past run...</option></select>
+  </div>
+  <div id="banner" role="alert"></div>
+  <div id="status"></div>
+
+  <section class="hero">
+    <div id="count" class="none">&ndash;</div>
+    <div>
+      <div class="heroLabel">validation errors left</div>
+      <div class="heroSub" id="heroSub">no validation yet</div>
+    </div>
+    <svg id="chart" viewBox="0 0 360 140" aria-label="Total errors per stage"></svg>
+  </section>
+
+  <section class="grid" id="grid"></section>
+  <div class="legend">Round dot = 0 errors. Square dot = errors found (number inside). Dashed = not reached; faded = carried from the patient's last stage.</div>
+</main>
+
+<script>
+"use strict";
+const STAGES = ["raw", "r0", "r1", "r2", "r3"];
+const LABELS = ["raw LLM output", "after auto-fixes", "after repair 1", "after repair 2", "after repair 3"];
+const $ = (id) => document.getElementById(id);
+let state, es = null, timer = null, shown = null, tween = null;
+
+function fresh() {
+  return { runId: null, scenario: "", title: "", backend: "", n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
+           ended: false, failedReason: null, planned: false, loaded: 0, failed: 0 };
+}
+state = fresh();
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function banner(text, kind) {
+  const b = $("banner");
+  if (!text) { b.style.display = "none"; return; }
+  b.textContent = text; b.className = kind || ""; b.style.display = "block";
+}
+
+function apply(e) {
+  const p = (id) => state.patients.get(id);
+  switch (e.type) {
+    case "run_started":
+      state.runId = e.runId; state.scenario = e.scenario; state.title = e.title; state.backend = e.backend; state.n = e.n;
+      state.t0 = Date.parse(e.ts); break;
+    case "plan_ready":
+      state.planned = true;
+      for (const x of e.patients) if (!state.patients.has(x.id)) {
+        state.patients.set(x.id, { id: x.id, name: x.name, stages: {}, status: "generating", done: false });
+        state.order.push(x.id);
+      } break;
+    case "raw": if (p(e.patientId)) { p(e.patientId).stages.raw = e; p(e.patientId).status = "validated raw, auto-fixing"; } break;
+    case "normalized": if (p(e.patientId)) p(e.patientId).status = e.round === 0 ? "validating" : "validating repair " + e.round; break;
+    case "round": if (p(e.patientId)) {
+      const q = p(e.patientId); q.stages["r" + e.round] = e;
+      q.status = e.errors > 0 ? "repairing (round " + (e.round + 1) + ")" : "loading"; } break;
+    case "patient_done": if (p(e.patientId)) {
+      const q = p(e.patientId); q.done = true; q.status = e.status; q.rounds = e.rounds;
+      q.stage = e.stage; q.reason = e.reason; q.link = e.link;
+      if (e.status === "loaded") state.loaded++; else state.failed++; } break;
+    case "run_failed": state.ended = true; state.failedReason = e.reason; state.tEnd = Date.parse(e.ts); break;
+    case "run_done": state.ended = true; state.tEnd = Date.parse(e.ts); break;
+  }
+}
+
+function last(q) { for (let i = STAGES.length - 1; i >= 0; i--) if (q.stages[STAGES[i]]) return q.stages[STAGES[i]]; return null; }
+
+// Total per stage over the same patients: a finished patient that never reached a stage carries its last count.
+function totals() {
+  return STAGES.map((s) => {
+    let sum = 0, any = false;
+    for (const id of state.order) {
+      const q = state.patients.get(id);
+      const c = q.stages[s] || (q.done ? last(q) : null);
+      if (c) { sum += c.distinctErrors; any = true; }
+    }
+    return any ? sum : null;
+  });
+}
+
+function setCount(target) {
+  const node = $("count");
+  if (target === null) { node.textContent = "\u2013"; node.className = "none"; shown = null; return; }
+  node.className = target > 0 ? "bad" : "good";
+  const from = shown === null ? target : shown;
+  shown = target;
+  if (tween) cancelAnimationFrame(tween);
+  const t0 = performance.now();
+  const step = (t) => {
+    const f = Math.min(1, (t - t0) / 700);
+    node.textContent = String(Math.round(from + (target - from) * f));
+    if (f < 1) tween = requestAnimationFrame(step);
+  };
+  step(t0);
+}
+
+function dot(c, carried) {
+  const d = el("span", "dot " + (c ? (c.errors > 0 ? "err" : "ok") : "none") + (carried ? " carry" : ""));
+  d.textContent = c ? String(c.distinctErrors > 0 || c.errors === 0 ? c.distinctErrors : c.errors) : "";
+  d.title = c ? c.errors + " errors (" + c.distinctErrors + " distinct), " + c.warnings + " warnings" : "not reached";
+  return d;
+}
+
+function renderChart(tot) {
+  const svg = $("chart");
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const pts = tot.map((v, i) => [i, v]).filter((x) => x[1] !== null);
+  if (pts.length < 1) return;
+  const max = Math.max(1, ...pts.map((x) => x[1]));
+  const X = (i) => 20 + i * 80, Y = (v) => 110 - (v / max) * 90;
+  const ns = "http://www.w3.org/2000/svg";
+  const mk = (t, a) => { const n = document.createElementNS(ns, t); for (const k in a) n.setAttribute(k, a[k]); return n; };
+  svg.appendChild(mk("line", { x1: 10, y1: 110, x2: 350, y2: 110, stroke: "#dedcd5", "stroke-width": 2 }));
+  svg.appendChild(mk("polyline", { points: pts.map((x) => X(x[0]) + "," + Y(x[1])).join(" "), fill: "none", stroke: "#0b5cad", "stroke-width": 4 }));
+  for (const [i, v] of pts) {
+    svg.appendChild(mk("circle", { cx: X(i), cy: Y(v), r: 6, fill: "#0b5cad" }));
+    const t = mk("text", { x: X(i), y: Y(v) - 12, "text-anchor": "middle", "font-size": 16, "font-weight": 700, fill: "#1c1c1a" });
+    t.textContent = String(v); svg.appendChild(t);
+  }
+  ["raw", "r0", "r1", "r2", "r3"].forEach((s, i) => {
+    const t = mk("text", { x: X(i), y: 132, "text-anchor": "middle", "font-size": 14, fill: "#6b6a65" }); t.textContent = s; svg.appendChild(t);
+  });
+}
+
+function render() {
+  const tot = totals();
+  const latestKnown = [...state.patients.values()].some((q) => last(q));
+  let now = null;
+  if (latestKnown) { now = 0; for (const q of state.patients.values()) { const c = last(q); if (c) now += c.distinctErrors; } }
+  setCount(now);
+  const rawTot = tot[0];
+  $("heroSub").textContent = now === null ? "no validation yet"
+    : (rawTot !== null ? "raw LLM output: " + rawTot + "   now: " + now : "now: " + now) + "   (" + state.patients.size + " patients)";
+  $("meta").textContent = state.backend ? "backend: " + state.backend + (state.title ? "  |  " + state.title : "") : "";
+
+  const grid = $("grid");
+  while (grid.firstChild) grid.removeChild(grid.firstChild);
+  if (state.order.length) {
+    grid.appendChild(el("div", "head", "patient"));
+    LABELS.forEach((l) => grid.appendChild(el("div", "head", l)));
+    grid.appendChild(el("div", "head", "status"));
+    for (const id of state.order) {
+      const q = state.patients.get(id);
+      const nameCell = el("div", "cell"); nameCell.appendChild(el("span", "pname", q.name)); nameCell.appendChild(el("span", "pid", id));
+      grid.appendChild(nameCell);
+      const lastC = last(q);
+      STAGES.forEach((s) => {
+        const c = el("div", "cell");
+        const own = q.stages[s];
+        c.appendChild(own ? dot(own, false) : (q.done && lastC ? dot(lastC, true) : dot(null, false)));
+        grid.appendChild(c);
+      });
+      const sc = el("div", "cell");
+      const box = el("span", "st " + (q.status === "loaded" ? "loaded" : q.status === "failed" ? "failed" : "work"));
+      box.textContent = q.status === "loaded" ? "LOADED (" + q.rounds + " repair" + (q.rounds === 1 ? "" : "s") + ")"
+        : q.status === "failed" ? "FAILED" : q.status;
+      sc.appendChild(box);
+      if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage ? q.stage + ": " : "") + q.reason));
+      if (q.link) {
+        const a = el("a", "", "Open in Aidbox"); a.href = q.link; a.target = "_blank"; a.rel = "noopener";
+        sc.appendChild(document.createTextNode("  ")); sc.appendChild(a);
+      }
+      grid.appendChild(sc);
+    }
+  }
+  renderChart(tot);
+  renderStatus();
+}
+
+function renderStatus() {
+  const s = $("status");
+  if (!state.runId) { s.textContent = ""; return; }
+  const end = state.tEnd || Date.now();
+  const el_ = state.t0 ? Math.max(0, Math.round((end - state.t0) / 1000)) : 0;
+  const t = Math.floor(el_ / 60) + ":" + String(el_ % 60).padStart(2, "0");
+  let msg;
+  if (state.failedReason) msg = "Run failed after " + t;
+  else if (state.ended) msg = "Done in " + t + ": " + state.loaded + " loaded, " + state.failed + " failed";
+  else if (!state.planned) msg = "Planning patients... " + t;
+  else {
+    const finished = state.loaded + state.failed;
+    msg = "Generating and validating: " + finished + " of " + state.n + " patients finished... " + t;
+  }
+  s.textContent = msg;
+  if (state.failedReason) banner("Run failed: " + state.failedReason, "");
+}
+
+function tick() {
+  if (state.ended) { clearInterval(timer); timer = null; }
+  renderStatus();
+}
+
+function attach(runId) {
+  if (es) { es.close(); es = null; }
+  state = fresh(); state.runId = runId; shown = null;
+  render();
+  es = new EventSource("/api/runs/" + encodeURIComponent(runId) + "/events");
+  es.onmessage = (m) => {
+    let e; try { e = JSON.parse(m.data); } catch { return; }
+    apply(e); render();
+    if (state.ended) { es.close(); es = null; setRunning(false); refreshPast(); }
+  };
+  es.onerror = () => { /* EventSource reconnects by itself; the server replays history */ };
+  if (timer) clearInterval(timer);
+  timer = setInterval(tick, 1000);
+  setRunning(true);
+}
+
+function setRunning(on) { $("run").disabled = on; }
+
+async function refreshPast() {
+  try {
+    const r = await (await fetch("/api/runs")).json();
+    const sel = $("past");
+    while (sel.options.length > 1) sel.remove(1);
+    for (const x of r.runs) {
+      const s = x.summary;
+      const o = el("option", "", x.id + (s ? " (" + s.loaded + " loaded, " + s.failed + " failed)" : ""));
+      o.value = x.id; sel.appendChild(o);
+    }
+    return r;
+  } catch { return null; }
+}
+
+async function init() {
+  try {
+    const h = await (await fetch("/api/health")).json();
+    const down = [!h.validator && "the validator (port 8099)", !h.aidbox && "Aidbox (port 8080)"].filter(Boolean);
+    if (down.length) banner("Not running: " + down.join(" and ") + ". A run cannot start until they are up.", "");
+  } catch { banner("Cannot reach the server.", ""); }
+  try {
+    const sc = await (await fetch("/api/scenarios")).json();
+    for (const s of sc) { const o = el("option", "", s.title); o.value = s.name; $("scenario").appendChild(o); }
+  } catch { /* banner already shows trouble */ }
+  const r = await refreshPast();
+  if (r) { const id = r.active || r.latest || (r.runs[0] && r.runs[0].id); if (id) attach(id); }
+}
+
+$("run").onclick = async () => {
+  banner("");
+  const n = Number($("n").value);
+  const res = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scenario: $("scenario").value, n }) }).catch(() => null);
+  if (!res) return banner("Cannot reach the server.", "");
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId); }
+  if (!res.ok) return banner(body.error || "Could not start the run.", "");
+  attach(body.runId);
+};
+$("past").onchange = (ev) => { if (ev.target.value) attach(ev.target.value); };
+init();
+</script>
+</body>
+</html>

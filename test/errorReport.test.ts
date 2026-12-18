@@ -36,6 +36,21 @@ test("groups errors by kind, with what it was, what it became and who fixed it",
   expect(g["Something required is missing"]!.items).toMatchObject([{ patient: "p02", where: "name:official.prefix", was: "missing", firstSeen: 1, fixedAt: null }]);
 });
 
+test("not fixed when the generator crashed or the error came back; a skipped round keeps the fix number", () => {
+  const dir = join(tmp, "20260101-000001-x"), b = bundle("http://example.org/x", "Right");
+  const save = (pid: string, stage: string, issues: unknown[]) => {
+    mkdirSync(join(dir, pid), { recursive: true });
+    writeFileSync(join(dir, pid, `${stage}.bundle.json`), JSON.stringify(b));
+    writeFileSync(join(dir, pid, `${stage}.issues.json`), JSON.stringify(issues));
+  };
+  const crash = { severity: "error", messageId: "LOCAL_builder", message: "crashed", expression: "Bundle" };
+  save("p01", "raw", [url]); save("p01", "round0", [url]); save("p01", "round1", [crash]);
+  save("p02", "raw", [url]); save("p02", "round0", []); save("p02", "round1", [url]);
+  save("p03", "raw", [url]); save("p03", "round0", [url]); save("p03", "round2", []); // round 1's repair call failed
+  const items = errorReport(dir).find((g) => g.title === "Placeholder web address")!.items;
+  expect(items.map((i) => [i.patient, i.fixedAt])).toEqual([["p01", null], ["p02", null], ["p03", 3]]);
+});
+
 test("the page gets it by run id, and bad ids are refused", async () => {
   const server = createServer({ port: 0, runsDir: tmp, connections: async () => [] });
   const base = `http://127.0.0.1:${server.port}/api/runs`;

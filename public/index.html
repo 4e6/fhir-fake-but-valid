@@ -320,7 +320,7 @@ function renderChart(tot) {
 }
 
 /* ---------- what was wrong ---------- */
-let errs = { runId: null, groups: null, patient: null, name: "", atEnd: null };
+let errs = { runId: null, groups: null, patient: null, name: "", seen: null };
 async function loadErrors() {
   const runId = state.runId;
   if (!runId) return;
@@ -425,7 +425,9 @@ function render() {
   }
   $("chart").style.display = tot.some((v) => v > 0) ? "" : "none";
   $("errPanel").hidden = !tot.some((v) => v > 0);
-  if (state.ended && errs.atEnd !== state.runId && !$("errPanel").hidden) { errs.atEnd = state.runId; loadErrors(); } // now it's known who fixed what
+  // Keep an open panel in step with the squares during a run, and load once more at its end.
+  const seen = state.runId + "|" + tot.join() + "|" + state.ended;
+  if ($("errPanel").open && !$("errPanel").hidden && errs.seen !== seen) { errs.seen = seen; loadErrors(); }
   renderChart(tot.slice(0, R));
   renderStatus();
 }
@@ -487,7 +489,7 @@ function queueRender() {
 function attach(runId, live) {
   if (es) { es.close(); es = null; }
   state = fresh(); state.runId = runId; shown = null;
-  errs = { runId: null, groups: null, patient: null, name: "", atEnd: null }; $("errPanel").open = false;
+  errs = { runId: null, groups: null, patient: null, name: "", seen: null }; $("errPanel").open = false;
   render();
   es = new EventSource("/api/runs/" + encodeURIComponent(runId) + "/events");
   // The server replays the whole history on every (re)connect, so start from scratch each time.
@@ -700,7 +702,7 @@ $("agentCopy").onclick = async () => {
   setTimeout(() => { b.textContent = "Copy"; }, 2000);
 };
 
-$("errPanel").ontoggle = () => { if ($("errPanel").open && errs.runId !== state.runId) { renderErrors(); loadErrors(); } };
+$("errPanel").ontoggle = () => { if ($("errPanel").open) { renderErrors(); loadErrors(); } };
 
 $("run").onclick = async () => {
   banner("");

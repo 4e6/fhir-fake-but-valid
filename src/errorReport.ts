@@ -10,6 +10,7 @@ import { CASCADE_IDS, isError } from "./validator.ts";
 export interface ErrorItem { patient: string; where: string; message: string; was?: string; now?: string; firstSeen: number; fixedAt: number | null }
 export interface ErrorGroup { title: string; why: string; resource: string; items: ErrorItem[] }
 
+const NOT_ON_LIST = "Code not on the IG's list";
 const KINDS: [RegExp, string, string][] = [
   [/^LOCAL_builder/, "The generator crashed", "The function that builds the patient stopped with an error."],
   [/^LOCAL_incomplete/, "A planned record is missing", "The patient's plan has it, but the FHIR data doesn't."],
@@ -17,7 +18,7 @@ const KINDS: [RegExp, string, string][] = [
   [/Display_Name|Invalid display|Wrong Display/i, "Right code, wrong official name", "The code exists, but the terminology server has another name for it."],
   [/URL_EXAMPLE/, "Placeholder web address", "Addresses like example.org aren't allowed in real data."],
   [/Unknown_Code|Unknown code/i, "The code doesn't exist", "The terminology server doesn't know it."],
-  [/TX_NoValid|TX_Confirm|not in the value set|value set/i, "Code not on the IG's list", "The IG only allows certain codes here."],
+  [/TX_NoValid|TX_Confirm|not in the value set|value set/i, NOT_ON_LIST, "The IG only allows certain codes here."],
   [/MAGIC/, "Wrong code for this measurement", "FHIR fixes one code for this kind of measurement."],
   [/Extension_EXT_Unknown/i, "Extension that doesn't exist", "Neither FHIR nor the IG defines it."],
   [/Profile_Minimum/i, "Something required is missing", "The IG says this must be present."],
@@ -30,7 +31,7 @@ function kindOf(i: ValidationIssue): { title: string; why: string } {
 }
 
 /** The value an issue points at, as short text; undefined when it isn't a simple value. */
-function valueAt(bundle: Json, expression: string): string | undefined {
+function valueAt(bundle: Json, expression: string, withSystem = false): string | undefined {
   let v: Json = bundle;
   const path = expression.replace(/^Bundle\.?/, "").replace(/\.value\.ofType\((\w)(\w*)\)/g, (_, a, b) => `.value${a.toUpperCase()}${b}`);
   for (const part of path.split(".").filter(Boolean)) {
@@ -41,7 +42,7 @@ function valueAt(bundle: Json, expression: string): string | undefined {
   }
   if (v && typeof v === "object") {
     const codes = (Array.isArray(v.coding) ? v.coding : [v]).filter((c: Json) => typeof c?.code === "string");
-    return codes.map((c: Json) => `${c.code}${c.display ? ` (${c.display})` : ""}`).join(", ").slice(0, 300) || undefined;
+    return codes.map((c: Json) => `${c.code}${c.display ? ` (${c.display})` : ""}${withSystem && c.system ? ` from ${c.system}` : ""}`).join(", ").slice(0, 300) || undefined;
   }
   return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v).slice(0, 200) : undefined;
 }
@@ -60,27 +61,29 @@ export function errorReport(dir: string): ErrorGroup[] {
   const groups = new Map<string, ErrorGroup>();
   const files = ["raw", ...Array.from({ length: config.maxRepairs + 1 }, (_, k) => `round${k}`)];
   for (const pid of readdirSync(dir).filter((d) => /^p\d+$/.test(d)).sort()) {
-    // A patient's stages are written in order; a missing one means it wasn't reached.
-    const stages = files.map((f) => join(dir, pid, f)).filter((f) => existsSync(`${f}.issues.json`))
-      .map((f) => ({ bundle: undefined as Json, file: `${f}.bundle.json`, errors: rootErrors(read(`${f}.issues.json`)) }));
+    // A missing stage wasn't reached, or its repair call failed; `at` keeps the fix numbers right.
+    const stages = files.map((f, at) => ({ at, f: join(dir, pid, f) })).filter(({ f }) => existsSync(`${f}.issues.json`))
+      .map(({ at, f }) => ({ at, bundle: undefined as Json, file: `${f}.bundle.json`, errors: rootErrors(read(`${f}.issues.json`)) }));
     if (!stages.some((s) => s.errors.length)) continue;
     for (const s of stages) s.bundle = read(s.file);
     const typeOf = (s: (typeof stages)[number], i: ValidationIssue): string => (i.entryIndex === undefined ? "" : s.bundle?.entry?.[i.entryIndex]?.resource?.resourceType ?? "");
     const key = (s: (typeof stages)[number], i: ValidationIssue) => `${i.messageId}|${typeOf(s, i)}|${i.entryIndex ?? ""}`;
     const seen = new Set<string>();
-    stages.forEach((s, at) => {
+    stages.forEach((s) => {
       for (const i of s.errors) {
         const k = key(s, i);
         if (seen.has(k)) continue; // still the same mistake, seen at an earlier stage
         seen.add(k);
-        const gone = stages.findIndex((later, n) => n > at && !later.errors.some((x) => key(later, x) === k));
+        // Fixed means gone for good: not back later, and not merely hidden because the generator crashed. 0: still there.
+        const gone = (stages.findLastIndex((x) => x.errors.some((e) => key(x, e) === k || e.messageId === "LOCAL_builder")) + 1) % stages.length;
         const { title, why } = kindOf(i), resource = typeOf(s, i);
+        const withSystem = title === NOT_ON_LIST; // there the code can be right and its system wrong
         const g = groups.get(`${title}|${resource}`) ?? { title, why, resource, items: [] };
-        const after = gone > 0 && stages[gone]!.bundle?.entry?.[i.entryIndex ?? 0]?.resource?.resourceType === resource ? valueAt(stages[gone]!.bundle, i.expression) : undefined;
-        const absent = missing(i.message), was = absent ? "missing" : valueAt(s.bundle, i.expression);
+        const after = gone > 0 && stages[gone]!.bundle?.entry?.[i.entryIndex ?? 0]?.resource?.resourceType === resource ? valueAt(stages[gone]!.bundle, i.expression, withSystem) : undefined;
+        const absent = missing(i.message), was = absent ? "missing" : valueAt(s.bundle, i.expression, withSystem);
         g.items.push({
           patient: pid, where: absent ?? i.expression.replace(/^Bundle\.entry\[\d+\]\.resource\.?/, "").replace(/\[\d+\]/g, "").replace(/\.value\.ofType\(\w+\)/g, ".value"), message: i.message.slice(0, 1000),
-          ...(was !== undefined ? { was } : {}), ...(after !== undefined && after !== was && !absent ? { now: after } : {}), firstSeen: at, fixedAt: gone > 0 ? gone : null,
+          ...(was !== undefined ? { was } : {}), ...(after !== undefined && after !== was && !absent ? { now: after } : {}), firstSeen: s.at, fixedAt: gone > 0 ? stages[gone]!.at : null,
         });
         groups.set(`${title}|${resource}`, g);
       }

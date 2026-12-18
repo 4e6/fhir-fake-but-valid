@@ -163,6 +163,12 @@ describe("create, prepare, run", () => {
     expect(() => startUpload("x.tgz", new TextEncoder().encode("{}"), deps)).toThrow(BadRequest);
     const evil = await startUpload("e.tgz", await tgz({ name: "e", fhirVersions: ["4.0.1"], dependencies: { "/etc": "x" } }, []), deps).done;
     expect(evil.error).toContain("Unusual dependency");
+    const dir = mkdtempSync(join(tmpdir(), "fbv-link-"));
+    mkdirSync(join(dir, "package"));
+    await Bun.spawn(["ln", "-s", join(tmp, r.id, "package", "package.json"), "package/package.json"], { cwd: dir }).exited;
+    await Bun.spawn(["tar", "-czf", "out.tgz", "package"], { cwd: dir }).exited;
+    expect((await startUpload("link.tgz", new Uint8Array(readFileSync(join(dir, "out.tgz"))), deps).done).error).toContain("isn't a FHIR package");
+    rmSync(dir, { recursive: true });
     const gone = await startLoad("no.such.package", deps).done;
     expect(gone).toMatchObject({ status: "failed", error: 'The FHIR registry has no package "no.such.package"' });
   });

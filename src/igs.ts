@@ -2,7 +2,7 @@
 // Each lives in igs/<id>/: ig.json (status and what the page shows), package/ (the IG), and, once patients can be planned
 // for it, the scenario files. One job runs at a time, and never during a run, because the validator is shared.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { putCanonical } from "./aidbox.ts";
 import { config, ROOT } from "./config.ts";
@@ -117,7 +117,9 @@ async function unpack(id: string, bytes: Uint8Array): Promise<Package> {
   // Only the JSON files directly in package/; examples and other folders aren't needed.
   const p = Bun.spawn(["tar", "-xzf", "package.tgz", "package"], { cwd: dir, stdout: "ignore", stderr: "pipe", env: { PATH: "/usr/bin:/bin" } });
   const err = await new Response(p.stderr).text();
-  if ((await p.exited) !== 0 || !existsSync(join(dir, "package", "package.json"))) throw new Error(`This isn't a FHIR package (.tgz with package/package.json)${err ? `: ${err.slice(0, 200)}` : ""}`);
+  // lstat: a link in the archive could point at any file on this computer.
+  const real = lstatSync(join(dir, "package"), { throwIfNoEntry: false })?.isDirectory() && lstatSync(join(dir, "package", "package.json"), { throwIfNoEntry: false })?.isFile();
+  if ((await p.exited) !== 0 || !real) throw new Error(`This isn't a FHIR package (.tgz with package/package.json)${err ? `: ${err.slice(0, 200)}` : ""}`);
   const pkg = new Package(join(dir, "package"));
   checkManifest(pkg.manifest);
   return pkg;
@@ -128,6 +130,10 @@ async function openIg(r: IgRecord, pkg: Package, source: string, deps: IgDeps): 
   r.step = "Loading it into the validator"; save(r);
   await deps.loadIg(sourcePath(source));
   const ig = new Ig(pkg);
+  for (const d of ig.deps) { // brought in indirectly; only visible once the validator has downloaded it
+    try { checkManifest({ name: d.manifest.name, version: d.manifest.version }); }
+    catch (e) { throw new Error(`${msg(e)}. Restart the validator (bun run validator) before the next run of the built-in scenario`); }
+  }
   const profiles = ig.profiles();
   if (!profiles.length) throw new Error("This IG has no profiles on resources, so there is nothing to generate");
   writeFileSync(join(dirOf(r.id), "source.txt"), source);

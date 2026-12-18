@@ -289,7 +289,7 @@ function render() {
       box.textContent = q.status === "loaded" ? "LOADED (" + q.rounds + " repair" + (q.rounds === 1 ? "" : "s") + ")"
         : q.status === "failed" ? (q.stage === "load" ? "VALID, NOT LOADED" : "FAILED") : q.status;
       sc.appendChild(box);
-      if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage === "load" ? "Aidbox refused it: " : q.stage ? q.stage + ": " : "") + q.reason));
+      if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage === "load" ? "Aidbox: " : q.stage ? q.stage + ": " : "") + q.reason));
       if (q.link) {
         const a = el("a", "", "Open in Aidbox"); a.href = q.link; a.target = "_blank"; a.rel = "noopener";
         a.style.marginLeft = "18px"; sc.appendChild(a);

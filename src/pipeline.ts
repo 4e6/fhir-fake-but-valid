@@ -28,6 +28,7 @@ export interface Deps {
   runPopulation(code: string, scenario: Scenario, n: number, seed: number): Promise<{ sketches: Sketch[]; facts: Fact[] }>;
   loadGenerator(scenario: Scenario): Promise<SavedGenerator | undefined>;
   saveGenerator(scenario: Scenario, g: { population: string; builder: string }): Promise<void>;
+  forgetGenerator(scenario: Scenario): Promise<void>;
   generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode): Promise<Bundle>;
   repairBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, bundle: Bundle, issues: ValidationIssue[]): Promise<Bundle>;
   normalize(bundle: Bundle, scenario: ScenarioConfig): { bundle: Bundle; fixes: string[] };
@@ -58,7 +59,7 @@ export async function defaultDeps(): Promise<Deps> {
     loadScenario: sc.loadScenario, listScenarios: sc.listScenarios, checkCompleteness: sc.checkCompleteness,
     planPatientsParallel: pl.planPatientsParallel, writeBuilder: bu.writeBuilder, repairBuilder: bu.repairBuilder, runBuilder: bu.runBuilder,
     writePopulation: po.writePopulation, checkPopulation: po.checkPopulation, repairPopulation: po.repairPopulation, runPopulation: po.runPopulation,
-    loadGenerator: (sc) => gc.loadGenerator(sc), saveGenerator: (sc, g) => gc.saveGenerator(sc, g),
+    loadGenerator: (sc) => gc.loadGenerator(sc), saveGenerator: (sc, g) => gc.saveGenerator(sc, g), forgetGenerator: (sc) => gc.forgetGenerator(sc),
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
@@ -285,6 +286,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
     let cohortCode: string | undefined; // the builder as it ended up, after any repairs
     let cohortRepaired = false;
+    let cohortVersion = 0; // the number in the newest builder.v<k>.mjs
 
     /** Cohort modes: one LLM-written function builds every patient, and a repair fixes the function, so all patients move together. */
     async function processCohort(sketches: Sketch[], firstCode: Promise<string>, reused = false) {
@@ -297,6 +299,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       let repairError = "";
       for (let k = 0; todo.length && !aborted; k++) {
         writeFileSync(join(dir, `builder.v${k}.mjs`), code);
+        cohortVersion = k;
         log.emit({ type: "builder", round: k, status: "ready", ...(reused && k === 0 ? { reused: true as const } : {}) });
         const built = await deps.runBuilder(code, scenario.palette, todo);
         await Promise.all(todo.map((sketch) => limited(async () => {
@@ -427,7 +430,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         log.emit({ type: "builder", round: 0, status: "writing" });
         builderCode = deps.writeBuilder(backend, scenario);
         builderCode.catch((e) => {
-          if (e instanceof Aborted) return;
+          if (e instanceof Aborted || aborted) return; // the run has already failed and said why
           log.emit({ type: "builder", round: 0, status: "failed", reason: msg(e) });
           fail(`Writing the generator failed: ${msg(e)}`);
         });
@@ -465,9 +468,15 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     /**
      * The builder has only been run on this run's patients, and a repair only on the ones that were failing. Before the
      * pair is kept it must build 50 fresh patients without a single error (one repair allowed), so a later run isn't a surprise.
+     * Those 50 aren't loaded, so this run's own patients must all have been accepted by Aidbox.
      */
     async function saveIfSound(code: string, reused: boolean) {
       if (aborted || failReason || !cohortCode || (reused && !cohortRepaired)) return;
+      // A reused pair that gets here needed a repair, so the saved one is known to be faulty: it must not be reused as it is.
+      const reject = async (why: string) => {
+        if (reused) await deps.forgetGenerator(scenario);
+        log.emit({ type: "note", text: `The generator wasn't saved: ${why}. The next run will write it again.` });
+      };
       const sound = async (code: string): Promise<BuilderFailure[]> => {
         const sample = (await deps.runPopulation(population, scenario, 50, (seed ^ 0x9e3779b9) >>> 0)).sketches;
         const built = await deps.runBuilder(code, scenario.palette, sample);
@@ -481,12 +490,23 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         return failures;
       };
       try {
+        if (failed) return await reject(`${failed} of ${sketches.length} patients in this run failed`);
         let failures = await sound(code);
         if (failures.length) {
-          code = await deps.repairBuilder(backend, scenario, code, failures, 50);
+          const round = cohortVersion + 1;
+          log.emit({ type: "note", text: `This run's patients are done. A check on 50 new ones found errors in ${failures.length}, so Claude is fixing the generator before it is saved.` });
+          log.emit({ type: "builder", round, status: "repairing" });
+          try {
+            code = await deps.repairBuilder(backend, scenario, code, failures, 50);
+          } catch (e) {
+            log.emit({ type: "builder", round, status: "failed", reason: msg(e) });
+            throw e;
+          }
+          writeFileSync(join(dir, `builder.v${round}.mjs`), code);
+          log.emit({ type: "builder", round, status: "ready" });
           failures = await sound(code);
         }
-        if (failures.length) return void log.emit({ type: "note", text: `The generator wasn't saved: it still had errors on ${failures.length} of 50 new patients, so the next run will write it again.` });
+        if (failures.length) return await reject(`it still had errors on ${failures.length} of 50 new patients`);
         await deps.saveGenerator(scenario, { population, builder: code });
       } catch (e) {
         log.emit({ type: "note", text: `The generator wasn't saved: ${msg(e)}` });

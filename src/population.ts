@@ -65,7 +65,11 @@ try {
     let got;
     for (let attempt = 0; attempt < 40 && !got; attempt++) {
       let s;
-      try { s = JSON.parse(JSON.stringify(mod.patient(makeCtx(i, attempt)))); }
+      try {
+        const made = mod.patient(makeCtx(i, attempt));
+        if (typeof made?.then === "function") throw new Error("patient must not be async: return the object itself");
+        s = JSON.parse(JSON.stringify(made));
+      }
       catch (e) { problem("patient(ctx) threw: " + (e?.message ?? e)); continue; }
       if (!s || typeof s !== "object" || Array.isArray(s)) { problem("patient(ctx) must return an object"); continue; }
       const name = String(s.given) + " " + String(s.family);
@@ -167,10 +171,11 @@ function dateProblems(sketches: Sketch[]): string[] {
   const bad = new Map<string, number>();
   const note = (m: string) => bad.set(m, (bad.get(m) ?? 0) + 1);
   const walk = (v: unknown, path: string, birth: string | undefined) => {
-    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
-      if (!real(v)) note(`${path} is not a real date`);
-      else if (v > MAX_DATE) note(`${path} is after ${MAX_DATE}`);
-      else if (birth && real(birth) && v < birth) note(`${path} is before the patient's birthDate`);
+    const date = typeof v === "string" ? /^(\d{4}-\d{1,2}-\d{1,2})(T\S*)?$/.exec(v)?.[1] : undefined;
+    if (date) {
+      if (!real(date)) note(`${path} is not a real date as YYYY-MM-DD`);
+      else if (date > MAX_DATE) note(`${path} is after ${MAX_DATE}`);
+      else if (birth && real(birth) && date < birth) note(`${path} is before the patient's birthDate`);
     } else if (Array.isArray(v)) v.forEach((x) => walk(x, path.replace(/\[\*\]$/, "") + "[*]", birth));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k, birth);
   };
@@ -183,6 +188,14 @@ export async function checkPopulation(code: string, scenario: Scenario): Promise
   let d: Drawn;
   try { d = await draw(code, scenario, TRIAL_N, TRIAL_SEED); } catch (e) { return [(e as Error).message]; }
   const problems = [...d.problems];
+  // Code can also go wrong only in a small cohort, for example when it divides by ctx.n.
+  for (const n of [1, 50]) {
+    try {
+      const small = await draw(code, scenario, n, TRIAL_SEED);
+      const fin = finish(scenario, small.sketches, TRIAL_SEED, n);
+      problems.push(...[...small.problems, ...("issues" in fin ? fin.issues : [])].filter((p) => !problems.includes(p)).map((p) => `with ctx.n = ${n}: ${p}`));
+    } catch (e) { problems.push(`with ctx.n = ${n}: ${(e as Error).message}`); }
+  }
   const fin = finish(scenario, d.sketches, TRIAL_SEED, TRIAL_N);
   if ("issues" in fin) problems.push(...fin.issues);
   const bad = [...new Set(d.sketches.flatMap((s) => badPaletteKeys(scenario, s)))];

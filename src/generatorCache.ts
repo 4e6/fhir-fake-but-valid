@@ -1,5 +1,5 @@
 // "instant" mode, part 2: the pair of functions Claude wrote for a scenario, kept on disk and reused until something they depend on changes.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config, ROOT } from "./config.ts";
 import { sketchSchemaText } from "./population.ts";
@@ -23,6 +23,11 @@ export async function generatorKey(scenario: Scenario): Promise<string> {
 }
 
 const fileOf = (scenario: Scenario, dir: string) => join(dir, scenario.config.name.replace(/[^A-Za-z0-9_-]/g, "_"), "saved.json");
+
+/** Drops a saved pair that turned out to be faulty, so the next run writes a new one. */
+export async function forgetGenerator(scenario: Scenario, dir = config.generatorsDir): Promise<void> {
+  rmSync(fileOf(scenario, dir), { force: true });
+}
 
 /** The saved pair, or undefined when there is none, it is unreadable, or it was written for something else. */
 export async function loadGenerator(scenario: Scenario, dir = config.generatorsDir): Promise<SavedGenerator | undefined> {

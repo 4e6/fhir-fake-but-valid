@@ -77,6 +77,7 @@ export function makeDeps(o: FakeOpts = {}): Deps {
     },
     async loadGenerator() { return o.saved ? { ...o.saved, key: "k", savedAt: "" } : undefined; },
     async saveGenerator(_s: any, g: any) { o.saves?.push(g); },
+    async forgetGenerator() { calls.log.push("forgetGenerator"); },
     async generateBundle(b: any, _s: any, sk: any) {
       await b.complete({ role: "generator", system: "", user: "", maxTokens: 1 });
       if (o.generateThrows?.(sk.id)) throw new Error("LLM exploded");

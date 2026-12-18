@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
 import { extractCode } from "../src/builder.ts";
-import { FUNCTIONS_VERSION, generatorKey, loadGenerator, saveGenerator } from "../src/generatorCache.ts";
+import { forgetGenerator, FUNCTIONS_VERSION, generatorKey, loadGenerator, saveGenerator } from "../src/generatorCache.ts";
 import { checkPopulation, runPopulation } from "../src/population.ts";
 import { loadScenario } from "../src/scenarios.ts";
 
@@ -75,6 +75,15 @@ describe("population module", () => {
     try { expect(await problems(`export function patient() { while (true); }`)).toContain("didn't finish"); } finally { config.builderTimeoutMs = was; }
   }, 120_000);
 
+  test("async modules, future datetimes and faults only in small cohorts are named", async () => {
+    const problems = async (code: string) => (await checkPopulation(code, diabetes)).join("\n");
+    const wrap = (body: string) => broken("export function patient(", "function make(") + `\nexport ${body}\n`;
+    expect(await problems(wrap("async function patient(ctx) { return make(ctx); }"))).toContain("must not be async");
+    expect(await problems(wrap("function patient(ctx) { const s = make(ctx); s.labs[0].date = '2031-06-01T00:00:00Z'; return s; }"))).toContain("is after");
+    expect(await problems(wrap("function patient(ctx) { const s = make(ctx); s.labs[0].date = '2024-6-1'; return s; }"))).toContain("not a real date as YYYY-MM-DD");
+    expect(await problems(wrap("function patient(ctx) { if (ctx.n < 100) throw new Error('too few'); return make(ctx); }"))).toMatch(/with ctx\.n = 50: .*too few/);
+  });
+
   test.if(process.platform === "darwin")("the module gets no environment and can't write files", async () => {
     const probe = (body: string) => `import fs from "node:fs"; export function patient(ctx) { let r = "blocked"; try { ${body} } catch {} return { given: r + ctx.i, family: "x", sex: "male", birthDate: "1970-01-01", city: "c", state: "s", conditions: [], labs: [], story: "" }; }
       export const facts = [];`;
@@ -98,6 +107,14 @@ describe("saved generators", () => {
     expect(await loadGenerator(diabetes, dir)).toMatchObject(pair);
     expect(readdirSync(join(dir, "diabetes"))).toEqual(["saved.json"]); // no temp file left
     writeFileSync(join(dir, "diabetes", "saved.json"), "{ not json");
+    expect(await loadGenerator(diabetes, dir)).toBeUndefined();
+  });
+
+  test("a forgotten pair is gone, and forgetting a missing one is fine", async () => {
+    const dir = join(tmp, "forget");
+    await saveGenerator(diabetes, { population: "p", builder: "b" }, dir);
+    await forgetGenerator(diabetes, dir);
+    await forgetGenerator(diabetes, dir);
     expect(await loadGenerator(diabetes, dir)).toBeUndefined();
   });
 

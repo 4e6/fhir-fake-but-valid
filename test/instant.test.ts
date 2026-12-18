@@ -55,9 +55,31 @@ describe("instant mode", () => {
     const r = await run({ rawErrs: (id) => (id > "p10" ? 2 : 0), repairErrs: () => 1 });
     expect(r.summary).toMatchObject({ loaded: 3, failed: 0 });
     expect(r.saves).toEqual([]);
-    expect(r.events.find((e) => e.type === "note")).toMatchObject({ text: expect.stringContaining("wasn't saved") });
+    const told = r.events.slice(r.events.findIndex((e) => e.type === "note")).map((e: any) => [e.type, e.status]);
+    expect(told).toEqual([["note", undefined], ["builder", "repairing"], ["builder", "ready"], ["note", undefined], ["run_done", undefined]]);
+    expect(r.events.filter((e) => e.type === "note").at(-1)).toMatchObject({ text: expect.stringContaining("wasn't saved") });
+    expect(existsSync(join(r.dir, "builder.v1.mjs"))).toBe(true);
+    expect(r.calls.log).not.toContain("forgetGenerator"); // nothing was saved before
     expect(r.calls.log.filter((l) => l === "repairPopulation")).toEqual([]);
     expect(r.events.at(-1)!.type).toBe("run_done");
+  });
+
+  test("a pair whose patients Aidbox refuses isn't saved", async () => {
+    const r = await run({ rawErrs: () => 0, loadOk: (id) => id !== "p02" });
+    expect(r.summary).toMatchObject({ loaded: 2, failed: 1 });
+    expect(r.saves).toEqual([]);
+    expect(r.events.find((e) => e.type === "note")).toMatchObject({ text: expect.stringContaining("1 of 3 patients in this run failed") });
+  });
+
+  test("a saved pair that can't be fixed is dropped; one that Aidbox merely refuses is kept", async () => {
+    const saved = { population: "pop0", builder: "v0" };
+    const faulty = await run({ rawErrs: () => 3, repairErrs: (id) => (id > "p10" ? 1 : 0), saved });
+    expect(faulty.summary).toMatchObject({ loaded: 3, failed: 0 });
+    expect(faulty.saves).toEqual([]);
+    expect(faulty.calls.log).toContain("forgetGenerator");
+    const refused = await run({ rawErrs: () => 0, loadOk: () => false, saved });
+    expect(refused.summary).toMatchObject({ loaded: 0, failed: 3 });
+    expect(refused.calls.log).not.toContain("forgetGenerator");
   });
 
   test("the saved pair is the repaired builder when one repair clears the 50", async () => {

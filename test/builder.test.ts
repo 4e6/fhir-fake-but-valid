@@ -44,7 +44,10 @@ test.if(process.platform === "darwin")("the sandbox blocks home files, writes, t
   expect(await attempt(`fs.readFileSync(${JSON.stringify(join(import.meta.dir, "fakes.ts"))}); return "read";`)).toBe("blocked");
   expect(await attempt(`fs.writeFileSync(${JSON.stringify(target)}, "x"); return "wrote";`)).toBe("blocked");
   expect(existsSync(target)).toBe(false);
-  expect(await attempt(`await new Promise((ok, no) => { const s = net.connect(8080, "127.0.0.1", ok); s.on("error", no); }); return "connected";`)).toBe("blocked");
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  expect(await attempt(`await new Promise((ok, no) => { const s = net.connect(${listener.port}, "127.0.0.1", ok); s.on("error", no); }); return "connected";`)).toBe("blocked");
+  listener.stop(true);
+  expect(await attempt(`const p = cp.spawnSync(process.execPath, ["--version"]); if (p.error || p.status !== 0) throw 1; return "ran";`)).toBe("blocked");
   expect(await attempt(`const p = cp.spawnSync("/bin/echo", ["hi"]); if (p.error || p.status !== 0) throw 1; return "ran";`)).toBe("blocked");
 });
 
@@ -108,4 +111,14 @@ test("parallel planning gives unique ids, and a failed batch doesn't lose the ot
   const some: string[] = [];
   await expect((async () => { for await (const c of planPatientsParallel(backend(6), s, 12)) some.push(...c.map((x) => x.id)); })()).rejects.toThrow("usage limit");
   expect(some).toHaveLength(7);
+});
+
+test("code mode: a generator that can't be written fails the run without waiting for planning", async () => {
+  const deps = makeDeps({ chunks: [1, 1], planDelay: 400 });
+  deps.writeBuilder = async () => { throw new Error("no code"); };
+  const t = Date.now();
+  let failedAt = 0;
+  const r = startRun({ scenario: "diabetes", n: 2, mode: "code", deps, runsDir: mkdtempSync(join(tmpdir(), "fbv-")), onEvent: (e) => { if (e.type === "run_failed") failedAt = Date.now() - t; } });
+  await expect(r.done).rejects.toThrow("Writing the generator failed: no code");
+  expect(failedAt).toBeLessThan(300);
 });

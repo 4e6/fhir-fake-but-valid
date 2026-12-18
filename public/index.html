@@ -113,7 +113,8 @@ function apply(e) {
       for (const x of e.patients) if (!state.patients.has(x.id)) {
         state.patients.set(x.id, { id: x.id, name: x.name, stages: {}, status: state.mode === "code" ? "planned" : "generating", done: false });
         state.order.push(x.id);
-      } break;
+      }
+      state.order.sort(); break; // code mode's batches arrive in any order
     case "builder": state.builder = e; break;
     case "raw": if (p(e.patientId)) { p(e.patientId).stages.raw = e; p(e.patientId).status = "validated raw, auto-fixing"; } break;
     case "normalized": if (p(e.patientId)) p(e.patientId).status = e.round === 0 ? "validating" : "validating repair " + e.round; break;

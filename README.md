@@ -18,6 +18,7 @@ Or from the terminal:
 ```sh
 bun run src/cli.ts run --scenario diabetes --n 5 --mode memory
 bun run src/cli.ts run --scenario chile --n 3
+bun run src/cli.ts run --scenario diabetes --n 50 --mode code
 bun run src/cli.ts report <runDir>       # which profile rules the first drafts broke
 bun run src/cli.ts cleanup <runDir|all>  # delete a run's patients from Aidbox
 bun run src/cli.ts palette verify diabetes
@@ -25,6 +26,7 @@ bun test                                 # NET=1 bun test also calls the validat
 ```
 
 **First draft** (`--mode`, or the second dropdown on the page):
+- `code` (fastest): the LLM plans the patients and writes one function that builds every Bundle; an error is fixed in the function, for everyone at once. 50 diabetes patients took 63 s and about $1, against 20 minutes and about $11 in `guided` mode. Up to 500 patients. The function is saved as `builder.v<k>.mjs` in the run folder. It runs in a separate process with no environment and a time limit; on macOS also without network, file writes, other processes or your home folder. **On other systems it isn't sandboxed.**
 - `guided` (CLI default): the prompt holds the IG guide and codes verified on the terminology server. Drafts are usually valid first time.
 - `memory` (page default): the LLM gets only the profile URLs, so you see what it knows by itself. Repairs always get the guide.
 

@@ -99,7 +99,7 @@ await Bun.write(Bun.stdout, JSON.stringify(out));
 
 /**
  * Runs LLM-written code, so: own process, no environment, a time limit, and on macOS no network, no writes and no reads
- * from the home folder (except the Bun binary, in case it's installed there).
+ * from the home folder (except the Bun binary, in case it's installed there). Elsewhere there is no such sandbox.
  */
 export async function runBuilder(code: string, palette: PaletteEntry[], sketches: Sketch[]): Promise<Record<string, BuildResult>> {
   const dir = mkdtempSync(join(tmpdir(), "fbv-builder-"));
@@ -111,7 +111,8 @@ export async function runBuilder(code: string, palette: PaletteEntry[], sketches
     if (process.platform === "darwin") {
       const q = (p: string) => JSON.stringify(resolve(p));
       argv.unshift("/usr/bin/sandbox-exec", "-p", [
-        "(version 1)(allow default)(deny network*)(deny file-write*)",
+        // No forking either: a grandchild would survive the time limit and keep stdout open.
+        "(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)",
         `(deny file-read-data (subpath ${q(homedir())}))(allow file-read-data (subpath ${q(dirname(bun))}))`,
         `(deny process-exec)(allow process-exec (literal ${q(bun)}))`,
       ].join(""));

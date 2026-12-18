@@ -263,11 +263,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       const limited = async (f: () => Promise<void>) => { await services.acquire(); try { await f(); } finally { services.release(); } };
       let code: string;
       try { code = await firstCode; }
-      catch (e) {
-        if (e instanceof Aborted) return;
-        log.emit({ type: "builder", round: 0, status: "failed", reason: msg(e) });
-        return fail(`Writing the generator failed: ${msg(e)}`);
-      }
+      catch { return; } // already reported where firstCode was started
       const lastIssues = new Map<string, ValidationIssue[]>();
       let todo = sketches;
       let repairError = "";
@@ -277,6 +273,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         const built = await deps.runBuilder(code, scenario.palette, todo);
         await Promise.all(todo.map((sketch) => limited(async () => {
           const pid = sketch.id;
+          let stage = "validate";
           if (aborted) return;
           mkdirSync(join(dir, pid), { recursive: true });
           const empty: Bundle = { resourceType: "Bundle", type: "transaction", entry: [] };
@@ -300,10 +297,10 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
             const c = record(pid, k, issues, bundle);
             lastIssues.set(pid, issues);
             log.emit({ type: "round", patientId: pid, round: k, errors: c.errors, distinctErrors: c.distinctErrors, warnings: c.warnings });
-            if (c.errors === 0) await load(pid, k, bundle);
+            if (c.errors === 0 && !aborted) { stage = "load"; await load(pid, k, bundle); }
           } catch (e) {
             if (isValidatorDown(e)) return fail(`Validator became unreachable: ${msg(e)}`);
-            finishPatient(pid, k, "failed", { stage: "validate", reason: msg(e) });
+            finishPatient(pid, k, "failed", { stage, reason: msg(e) });
           }
         })));
         todo = todo.filter((s) => !finished.has(s.id));
@@ -394,7 +391,12 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     if (mode === "code") {
       log.emit({ type: "builder", round: 0, status: "writing" });
       firstCode = deps.writeBuilder(backend, scenario);
-      firstCode.catch(() => {}); // handled in processCohort
+      // Report it right away, so no more planning is paid for.
+      firstCode.catch((e) => {
+        if (e instanceof Aborted) return;
+        log.emit({ type: "builder", round: 0, status: "failed", reason: msg(e) });
+        fail(`Writing the generator failed: ${msg(e)}`);
+      });
     }
     const plan = (b: LlmBackend, s: Scenario, n: number) => (mode === "code" ? deps.planPatientsParallel(b, s, n) : deps.planPatients(b, s, n));
     let planError: string | undefined;

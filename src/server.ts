@@ -4,6 +4,7 @@ import { config, ROOT } from "./config.ts";
 import { isSafeRunId, isTerminal, readEvents, type RunLog } from "./events.ts";
 import { GENERATOR_MODES, maxPatients } from "./types.ts";
 import { checkConnections, type Connection } from "./connections.ts";
+import * as realIgs from "./igs.ts";
 import { defaultDeps, startRun, type Deps } from "./pipeline.ts";
 import type { RunEvent } from "./types.ts";
 
@@ -13,6 +14,7 @@ export interface ServerOpts {
   runsDir?: string;
   /** Tests only. */
   connections?: () => Promise<Connection[]>;
+  igs?: Pick<typeof realIgs, "listIgs" | "startLoad" | "startUpload" | "startCreate" | "startPrepare">;
 }
 
 const json = (data: unknown, status = 200) =>
@@ -23,6 +25,8 @@ export function createServer(opts: ServerOpts = {}) {
   const live = new Map<string, RunLog>(); // runs started by this process
   let active: string | undefined;
   let latest: string | undefined;
+  const igs = opts.igs ?? realIgs;
+  let igJob: string | undefined; // the IG being loaded, written or prepared
   const enc = new TextEncoder();
 
   const getDeps = async () => opts.deps ?? (await defaultDeps());
@@ -38,6 +42,24 @@ export function createServer(opts: ServerOpts = {}) {
     const origin = req.headers.get("origin");
     if (origin === null) return true; // curl and scripts; browsers always send Origin on cross-site POSTs
     return origin === `http://127.0.0.1:${server.port}` || origin === `http://localhost:${server.port}`;
+  }
+
+  /** Runs and IG jobs take turns: both use the one validator, and loading an IG changes it. */
+  const busy = () => active ? json({ error: "A run is active; wait until it ends.", runId: active }, 409)
+    : igJob ? json({ error: "An IG is being prepared; wait until that's done.", igId: igJob }, 409) : undefined;
+
+  function startIgJob(begin: () => realIgs.Job): Response {
+    const no = busy();
+    if (no) return no;
+    try {
+      const job = begin();
+      const id = (igJob = job.record.id);
+      job.done.then(() => {}, () => {}).finally(() => { if (igJob === id) igJob = undefined; });
+      return json({ id }, 202);
+    } catch (e) {
+      if (e instanceof realIgs.BadRequest) return json({ error: e.message }, 400);
+      throw e;
+    }
   }
 
   function listRuns() {
@@ -88,6 +110,7 @@ export function createServer(opts: ServerOpts = {}) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: opts.port ?? config.port,
+    maxRequestBodySize: 64 * 1024 * 1024, // an uploaded IG package
     idleTimeout: 120, // seconds; SSE also gets keep-alive comments every 10 s
     async fetch(req, srv) {
       const url = new URL(req.url);
@@ -107,7 +130,8 @@ export function createServer(opts: ServerOpts = {}) {
 
       if (req.method === "POST" && path === "/api/runs") {
         if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
-        if (active) return json({ error: "a run is already active", runId: active }, 409);
+        const no = busy();
+        if (no) return no;
         let body: any;
         try { body = await req.json(); } catch { return json({ error: "body must be JSON" }, 400); }
         const n = Number(body?.n);
@@ -119,12 +143,30 @@ export function createServer(opts: ServerOpts = {}) {
         const deps = await getDeps();
         const names = (await deps.listScenarios()).map((s) => s.name);
         if (typeof body?.scenario !== "string" || !names.includes(body.scenario)) return json({ error: `unknown scenario; available: ${names.join(", ")}` }, 400);
-        if (active) return json({ error: "a run is already active", runId: active }, 409); // re-check after awaits
+        const late = busy(); // re-check after awaits
+        if (late) return late;
         const run = startRun({ scenario: body.scenario, n, k, mode, deps, runsDir: opts.runsDir });
         active = latest = run.runId;
         live.set(run.runId, run.log);
         run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });
         return json({ runId: run.runId }, 201);
+      }
+
+      if (req.method === "GET" && path === "/api/igs") return json({ job: igJob ?? null, igs: igs.listIgs() });
+      if (req.method === "POST" && path === "/api/igs/upload") {
+        if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        return startIgJob(() => igs.startUpload(url.searchParams.get("name") ?? "ig", bytes));
+      }
+      const ip = path.match(/^\/api\/igs(?:\/([a-z0-9-]+)\/prepare)?$/);
+      if (req.method === "POST" && ip) {
+        if (!sameOrigin(req, srv)) return json({ error: "cross-origin request refused" }, 403);
+        let body: any;
+        try { body = await req.json(); } catch { return json({ error: "body must be JSON" }, 400); }
+        if (ip[1]) return startIgJob(() => igs.startPrepare(ip[1]!, body?.profiles, body?.population));
+        if (typeof body?.package === "string") return startIgJob(() => igs.startLoad(body.package));
+        if (typeof body?.description === "string") return startIgJob(() => igs.startCreate(body.description));
+        return json({ error: "send a package or a description" }, 400);
       }
 
       // Code mode: the newest version of the generator the LLM wrote, as plain text.
@@ -155,6 +197,7 @@ export function createServer(opts: ServerOpts = {}) {
 }
 
 if (import.meta.main) {
+  realIgs.closeInterrupted();
   const s = createServer();
   console.log(`Fake but Valid: http://127.0.0.1:${s.port}`);
 }

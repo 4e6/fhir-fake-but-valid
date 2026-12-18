@@ -28,6 +28,25 @@
   .connRow .fix { color:var(--ink); font-weight:600; }
   #connFoot { padding-top:10px; font-size:15px; color:var(--mute); }
   @media (max-width:800px) { .connRow { grid-template-columns:1fr; } }
+  #igPanel { margin:16px 0 0; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  #igPanel > summary { padding:9px 14px; cursor:pointer; color:var(--accent); font-weight:600; font-size:17px; }
+  #igBody { border-top:1px solid var(--line); padding:14px; }
+  .igAdd { display:grid; grid-template-columns:1fr 1fr; gap:14px 40px; }
+  .igAdd h2, #igCard h2 { margin:0 0 6px; font-size:20px; }
+  .igAdd p { margin:0 0 10px; font-size:16px; color:var(--mute); }
+  textarea { font:inherit; font-size:18px; width:100%; padding:8px 12px; border:2px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); resize:vertical; }
+  .igRow { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+  .igRow input[type=text] { flex:1; min-width:200px; }
+  input[type=file] { font-size:15px; border:0; padding:0; }
+  #igCard { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); }
+  #igCard .err { color:var(--bad); font-weight:600; overflow-wrap:anywhere; }
+  #igProfiles { max-height:380px; overflow:auto; margin:10px 0; border:1px solid var(--line); border-radius:6px; }
+  .igProfile { display:grid; grid-template-columns:28px 1fr; gap:2px 8px; padding:9px 12px; border-bottom:1px solid var(--line); cursor:pointer; font-size:17px; }
+  .igProfile:last-child { border-bottom:0; }
+  .igProfile input { width:20px; height:20px; margin:3px 0 0; }
+  .igProfile div { grid-column:2; overflow-wrap:anywhere; }
+  .igProfile .needs { font-size:15px; color:var(--mute); }
+  @media (max-width:800px) { .igAdd { grid-template-columns:1fr; } }
   .controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:20px 0 8px; }
   select, input, button { font:inherit; padding:8px 12px; border:2px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); }
   input[type=number] { width:100px; }
@@ -66,6 +85,32 @@
   <details id="conns" aria-label="Connections">
     <summary id="connStrip"><span class="mute">Checking connections...</span></summary>
     <div id="connRows"></div>
+  </details>
+
+  <details id="igPanel">
+    <summary>Use another IG: load one or create one</summary>
+    <div id="igBody">
+      <div class="igAdd">
+        <div>
+          <h2>Load an IG</h2>
+          <p>From the public FHIR registry, by package name, or from a package file (.tgz). FHIR R4 only.</p>
+          <div class="igRow">
+            <input id="igPackage" type="text" list="igKnown" placeholder="hl7.fhir.uv.ips" aria-label="Package name" spellcheck="false">
+            <datalist id="igKnown"><option value="hl7.fhir.uv.ips">International Patient Summary</option><option value="hl7.fhir.us.mcode">mCODE (cancer, US)</option><option value="de.basisprofil.r4">German base profiles</option></datalist>
+            <button id="igLoad">Load</button>
+          </div>
+          <div class="igRow"><label for="igFile" class="mute" style="font-size:16px">or a file:</label><input id="igFile" type="file" accept=".tgz,.gz"></div>
+        </div>
+        <div>
+          <h2>Create an IG</h2>
+          <p>Say what is recorded about each person. Claude writes the profiles and code lists, and the validator checks them.</p>
+          <textarea id="igText" rows="4" maxlength="6000" aria-label="What the IG is about" placeholder="A sports clinic registers amateur athletes. Every athlete has a federation licence number and a main sport (running, cycling or swimming). At each visit we record the resting heart rate."></textarea>
+          <div class="igRow"><button id="igCreate">Create</button></div>
+        </div>
+      </div>
+      <div class="igRow" id="igMineRow" hidden><label for="igMine">Your IGs</label><select id="igMine"></select></div>
+      <div id="igCard" hidden></div>
+    </div>
   </details>
 
   <div class="controls">
@@ -145,6 +190,7 @@ function apply(e) {
       const q = p(e.patientId); q.done = true; q.status = e.status; q.rounds = e.rounds;
       q.stage = e.stage; q.reason = e.reason; q.link = e.link;
       if (e.status === "loaded") state.loaded++; else state.failed++; } break;
+    case "note": banner(e.text, "info"); break;
     case "run_failed": state.ended = true; state.failedReason = e.reason; state.tEnd = Date.parse(e.ts); break;
     case "run_done": state.ended = true; state.tEnd = Date.parse(e.ts); break;
   }
@@ -241,9 +287,9 @@ function render() {
       const sc = el("div", "cell");
       const box = el("span", "st " + (q.status === "loaded" ? "loaded" : q.status === "failed" ? "failed" : "work"));
       box.textContent = q.status === "loaded" ? "LOADED (" + q.rounds + " repair" + (q.rounds === 1 ? "" : "s") + ")"
-        : q.status === "failed" ? "FAILED" : q.status;
+        : q.status === "failed" ? (q.stage === "load" ? "VALID, NOT LOADED" : "FAILED") : q.status;
       sc.appendChild(box);
-      if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage ? q.stage + ": " : "") + q.reason));
+      if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage === "load" ? "Aidbox refused it: " : q.stage ? q.stage + ": " : "") + q.reason));
       if (q.link) {
         const a = el("a", "", "Open in Aidbox"); a.href = q.link; a.target = "_blank"; a.rel = "noopener";
         a.style.marginLeft = "18px"; sc.appendChild(a);
@@ -359,13 +405,102 @@ async function refreshConnections() {
   connBad = bad;
 }
 
+// ---- the user's own IGs ----
+let igs = [], igJob = null, igOpen = null, igTimer = null, igSince = 0;
+
+async function refreshScenarios(select) {
+  try {
+    const sc = await (await fetch("/api/scenarios")).json(), box = $("scenario"), keep = select || box.value;
+    box.replaceChildren(...sc.map((s) => { const o = el("option", "", s.title); o.value = s.name; return o; }));
+    if (sc.some((s) => s.name === keep)) box.value = keep;
+  } catch { /* the connections strip shows it */ }
+}
+
+/** One look at the jobs; keeps looking every second while one is working. */
+async function refreshIgs(open) {
+  let r; try { r = await (await fetch("/api/igs")).json(); } catch { r = null; }
+  if (r) {
+    const was = igJob; igs = r.igs; igJob = r.job;
+    if (open) igOpen = open; else if (!igOpen) igOpen = igJob;
+    const sel = $("igMine"); $("igMineRow").hidden = !igs.length;
+    const first = el("option", "", "Choose one..."); first.value = "";
+    sel.replaceChildren(first, ...igs.map((g) => { const o = el("option", "", g.title + ({ working: " (working)", choose: " (not prepared yet)", failed: " (failed)", ready: "" }[g.status])); o.value = g.id; return o; }));
+    sel.value = igOpen && igs.some((g) => g.id === igOpen) ? igOpen : "";
+    const g = igs.find((x) => x.id === igOpen);
+    if (was && !igJob && g && g.id === was && g.status === "ready") {
+      await refreshScenarios(g.id); $("mode").value = "code";
+    }
+    for (const id of ["igLoad", "igCreate", "igFile"]) $(id).disabled = !!igJob;
+    renderIg(g);
+  }
+  clearTimeout(igTimer);
+  if (igJob) igTimer = setTimeout(refreshIgs, 1000); else igSince = 0;
+}
+
+let igShown = "";
+function renderIg(g) {
+  const card = $("igCard");
+  card.hidden = !g;
+  if (!g) { igShown = ""; return; }
+  if (g.status === "working") {
+    igShown = "";
+    if (!igSince) igSince = Date.now();
+    const s = Math.round((Date.now() - igSince) / 1000);
+    card.replaceChildren(el("h2", "", g.title), el("div", "", g.step + "... " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")));
+    card.setAttribute("aria-live", "off");
+    return;
+  }
+  const key = g.id + g.status + (g.error || "") + g.chosen.length; // don't rebuild a form somebody is filling in
+  if (igShown === key) return;
+  igShown = key;
+  const parts = [el("h2", "", g.title)];
+  if (g.error) parts.push(el("div", "err", g.error));
+  if (g.status === "ready") parts.push(el("div", "", "Ready. It's selected above the results: choose how many patients, then press Run."));
+  if (g.aidboxRefused && g.aidboxRefused.length) parts.push(el("div", "err", "Aidbox refused " + g.aidboxRefused.length + " of its files, so it can't fully check these patients (the HL7 validator still does). " + g.aidboxRefused[0].resource + ": " + g.aidboxRefused[0].reason));
+  if (g.profiles.length) {
+    parts.push(el("div", "", g.origin === "created" && g.status === "choose" ? "Check that this is what you meant. Each profile says what a valid record must have." : "Choose the profiles to generate, 8 at most."));
+    const list = el("div"); list.id = "igProfiles";
+    for (const p of g.profiles) {
+      const row = el("label", "igProfile"), box = el("input"); box.type = "checkbox"; box.value = p.url;
+      box.checked = g.chosen.length ? g.chosen.includes(p.url) : p.type === "Patient" && p === g.profiles[0];
+      const name = el("div"); name.append(el("b", "", p.name), el("span", "mute", "  " + p.type));
+      row.append(box, name);
+      if (p.description) row.append(el("div", "", p.description));
+      row.append(el("div", "needs", "Must have: " + (p.needs.join(", ") || "nothing in particular")));
+      for (const c of p.codes || []) row.append(el("div", "needs", c.name + ": " + c.list.slice(0, 12).join(", ") + (c.list.length > 12 ? ", ..." : "")));
+      list.append(row);
+    }
+    const label = el("label", "", "Which patients?"); label.htmlFor = "igPopulation";
+    const pop = el("textarea"); pop.id = "igPopulation"; pop.rows = 3; pop.maxLength = 2000; pop.value = g.population.replace(/^N /, "");
+    pop.placeholder = "Older adults with one to three chronic conditions and the medicines for them. Leave empty for a varied group.";
+    const row = el("div", "igRow"), go = el("button", "", g.status === "ready" ? "Prepare again" : "Prepare for patients");
+    go.onclick = () => igPost("/api/igs/" + g.id + "/prepare", JSON.stringify({ profiles: [...list.querySelectorAll("input:checked")].map((b) => b.value), population: pop.value }), "application/json");
+    row.append(go, el("span", "mute", "about a minute"));
+    parts.push(list, label, pop, row);
+  }
+  card.replaceChildren(...parts);
+}
+
+async function igPost(url, body, type) {
+  banner("");
+  const res = await fetch(url, { method: "POST", headers: { "content-type": type }, body }).catch(() => null);
+  if (!res) return banner("Cannot reach the server.", "");
+  const r = await res.json().catch(() => ({}));
+  if (!res.ok) return banner(r.error || "That didn't work.", "");
+  igSince = Date.now(); igJob = r.id;
+  await refreshIgs(r.id);
+}
+$("igLoad").onclick = () => igPost("/api/igs", JSON.stringify({ package: $("igPackage").value }), "application/json");
+$("igPackage").onkeydown = (ev) => { if (ev.key === "Enter") $("igLoad").click(); };
+$("igCreate").onclick = () => igPost("/api/igs", JSON.stringify({ description: $("igText").value }), "application/json");
+$("igFile").onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ""; if (f) igPost("/api/igs/upload?name=" + encodeURIComponent(f.name), f, "application/gzip"); };
+$("igMine").onchange = (ev) => { igOpen = ev.target.value || null; igShown = ""; renderIg(igs.find((g) => g.id === igOpen)); };
+
 async function init() {
   refreshConnections(); // not awaited: a slow check must not hold up the page
   setInterval(() => { if (!document.hidden) refreshConnections(); }, 30000);
-  try {
-    const sc = await (await fetch("/api/scenarios")).json();
-    for (const s of sc) { const o = el("option", "", s.title); o.value = s.name; $("scenario").appendChild(o); }
-  } catch { /* banner already shows trouble */ }
+  await refreshScenarios();
+  refreshIgs().then(() => { if (igJob) $("igPanel").open = true; });
   const r = await refreshPast();
   if (r) { const id = r.active || r.latest || (r.runs[0] && r.runs[0].id); if (id) attach(id, id === r.active); }
 }

@@ -80,3 +80,28 @@ describe("server", () => {
     rmSync(join(runsDir, "..", "events.jsonl"), { force: true });
   });
 });
+
+test("IG jobs: validated, same-origin, and they take turns with runs", async () => {
+  let finish = () => {};
+  const rec: any = { id: "my-ig", title: "My IG", status: "working" };
+  const job = () => ({ record: rec, done: new Promise<any>((r) => { finish = () => r(rec); }) });
+  const real = await import("../src/igs.ts");
+  const srv = createServer({ port: 0, runsDir, deps: makeDeps({ delay: 60 }), connections: async () => [],
+    igs: { listIgs: () => [rec], startLoad: (t) => { real.parsePackageId(t); return job(); }, startCreate: job, startUpload: job, startPrepare: job } });
+  const at = `http://127.0.0.1:${srv.port}`;
+  const send = (path: string, body: unknown, headers = {}) => fetch(at + path, { method: "POST", headers, body: JSON.stringify(body) });
+  try {
+    expect((await send("/api/igs", { package: "x.y" }, { origin: "http://evil.example" })).status).toBe(403);
+    expect((await send("/api/igs", { package: "/etc/passwd" })).status).toBe(400);
+    expect((await send("/api/igs", {})).status).toBe(400);
+    expect((await send("/api/igs", { package: "hl7.fhir.uv.ips" })).status).toBe(202);
+    expect(((await (await fetch(at + "/api/igs")).json()) as any).job).toBe("my-ig");
+    expect((await send("/api/igs/my-ig/prepare", {})).status).toBe(409);
+    expect((await send("/api/runs", { scenario: "diabetes", n: 1 })).status).toBe(409);
+    finish(); await Bun.sleep(5);
+    const run = await send("/api/runs", { scenario: "diabetes", n: 1 });
+    expect(run.status).toBe(201);
+    expect((await send("/api/igs", { description: "something" })).status).toBe(409);
+    await (await fetch(`${at}/api/runs/${((await run.json()) as any).runId}/events`)).text();
+  } finally { srv.stop(true); }
+});

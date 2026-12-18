@@ -6,9 +6,9 @@ export const ROOT = join(import.meta.dir, "..");
 
 export const config = {
   models: {
-    planner: "claude-opus-5-5",
-    generator: "claude-opus-5-5",
-    repairer: "claude-opus-5-5",
+    planner: "claude-sonnet-5-5",
+    generator: "claude-sonnet-5-5",
+    repairer: "claude-sonnet-5-5",
   } as Record<LlmRole, string>,
   effort: { planner: "medium", generator: "medium", repairer: "low" } as Record<LlmRole, string>,
   maxTokens: 32000,

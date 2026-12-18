@@ -1,0 +1,14 @@
+{
+  "name": "diabetes",
+  "title": "Type 2 diabetes cohort (US Core 9.0.0)",
+  "systemPrompt": "prompts/diabetes-system.md",
+  "sketchSchema": "diabetes",
+  "profiles": {
+    "Patient": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-patient",
+    "Condition": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-condition-problems-health-concerns",
+    "Observation": "http://hl7.org/fhir/us/core/StructureDefinition/us-core-observation-lab"
+  },
+  "bannedExtensionSuffixes": ["us-core-race", "us-core-ethnicity", "us-core-birthsex", "us-core-individual-sex"],
+  "identifierSystem": "urn:oid:2.16.840.1.113883.19.5",
+  "aidboxPreload": []
+}

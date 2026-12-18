@@ -1,0 +1,18 @@
+{
+  "name": "chile",
+  "title": "Chilean patients (PacienteCl)",
+  "systemPrompt": "prompts/chile-system.md",
+  "sketchSchema": "chile",
+  "profiles": { "Patient": "https://interoperability.testcompany.cl/StructureDefinition/PacienteCl" },
+  "bannedExtensionSuffixes": [],
+  "identifierSystem": "urn:oid:2.16.152.1",
+  "aidboxPreload": [
+    "scenarios/chile/ig/CSSexoBiologico.json",
+    "scenarios/chile/ig/CSIdentidadGenero.json",
+    "scenarios/chile/ig/VSSexoBiologico.json",
+    "scenarios/chile/ig/VSIdentidadGenero.json",
+    "scenarios/chile/ig/SexoBiologico.json",
+    "scenarios/chile/ig/IdentidadDeGenero.json",
+    "scenarios/chile/ig/PacienteCl.json"
+  ]
+}

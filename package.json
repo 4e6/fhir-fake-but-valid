@@ -1,0 +1,20 @@
+{
+  "name": "fake-but-valid",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "cli": "bun run src/cli.ts",
+    "start": "bun run src/server.ts",
+    "validator": "java -jar tools/validator_cli.jar server 8099 -version 4.0.1 -ig hl7.fhir.us.core#9.0.0 -ig scenarios/chile/ig -tx https://tx.health-samurai.io/fhir"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.1.2"
+  }
+}

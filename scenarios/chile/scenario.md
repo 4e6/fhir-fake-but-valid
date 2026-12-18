@@ -1,0 +1,1 @@
+N people registered at public clinics across Chile, aged 18–85, with a mix of ages, regions, biological sexes and gender identities. Most are cisgender; some are transgender, non-binary, intersex, or did not report their sex or gender.

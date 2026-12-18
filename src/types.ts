@@ -1,0 +1,83 @@
+// Shared contracts. Every module codes against these.
+
+export type Json = any;
+
+export interface BundleEntry {
+  fullUrl?: string;
+  resource: Json;
+  request?: { method: string; url: string };
+}
+export interface Bundle {
+  resourceType: "Bundle";
+  type: string;
+  entry: BundleEntry[];
+}
+
+export interface ValidationIssue {
+  severity: "fatal" | "error" | "warning" | "information";
+  message: string;
+  /** FHIRPath with the jar's block comments stripped. */
+  expression: string;
+  messageId: string;
+  entryIndex?: number;
+}
+
+/** "raw" = the generator's untouched output; 0 = after normalizing; 1..maxRepairs = after each repair. */
+export type Stage = "raw" | number;
+
+export interface IssueCounts { errors: number; distinctErrors: number; warnings: number }
+export interface RoundResult extends IssueCounts { stage: Stage; issues: ValidationIssue[] }
+
+export interface PaletteEntry {
+  key: string;
+  kind: "condition" | "lab" | "code";
+  system: string;
+  code: string;
+  display: string;
+  unit?: { system: string; code: string };
+  referenceRange?: { low?: number; high?: number };
+}
+
+export interface ScenarioConfig {
+  name: string;
+  title: string;
+  /** Path relative to the repo root. */
+  systemPrompt: string;
+  sketchSchema: string;
+  profiles: Record<string, string>;
+  bannedExtensionSuffixes: string[];
+  identifierSystem: string;
+  /** Paths relative to the repo root, in the order to PUT them. */
+  aidboxPreload: string[];
+}
+
+export interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }
+
+export type LlmRole = "planner" | "generator" | "repairer";
+export interface LlmRequest {
+  role: LlmRole;
+  system: string;
+  user: string;
+  /** Planner only. */
+  jsonSchema?: object;
+  maxTokens: number;
+}
+export interface LlmResponse { text: string; json?: unknown; stopReason: string; usage: Usage }
+export interface LlmBackend {
+  name: "api" | "claude-code";
+  complete(req: LlmRequest): Promise<LlmResponse>;
+}
+
+export interface LoadedRef { resourceType: string; id: string }
+
+export type RunEventBody =
+  | { type: "run_started"; scenario: string; title: string; n: number; backend: string; models: Record<LlmRole, string> }
+  /** Sent once per planner chunk; patients accumulate. */
+  | { type: "plan_ready"; patients: { id: string; name: string }[] }
+  | { type: "raw"; patientId: string; errors: number; distinctErrors: number; warnings: number }
+  | { type: "normalized"; patientId: string; round: number; fixes: string[] }
+  | { type: "round"; patientId: string; round: number; errors: number; distinctErrors: number; warnings: number }
+  | { type: "patient_done"; patientId: string; status: "loaded" | "failed"; rounds: number; stage?: string; reason?: string; link?: string }
+  | { type: "run_failed"; reason: string }
+  | { type: "run_done"; loaded: number; failed: number; seconds: number; usage: Usage };
+export type RunEvent = RunEventBody & { runId: string; ts: string };

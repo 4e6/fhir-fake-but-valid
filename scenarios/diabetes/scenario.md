@@ -1,0 +1,1 @@
+N adults aged 40–70 with type 2 diabetes, followed for two years. Quarterly HbA1c (most between 7 and 9%, some improving, some worsening). Annual creatinine and eGFR. About 30% develop chronic kidney disease stage 3 (eGFR below 60, then a CKD diagnosis). About half also have hypertension.

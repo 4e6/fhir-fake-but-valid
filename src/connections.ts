@@ -33,6 +33,12 @@ export function missingProfiles(profiles: string[], outcome: Json): string[] {
   return profiles.filter((p) => unknown.some((t: string) => t.includes(`'${p}'`)));
 }
 
+/** The test resources are empty, so a real validator always finds errors inside the Bundle. Other FHIR servers answer with an OperationOutcome too. */
+export function looksValidated(outcome: Json): boolean {
+  return outcome?.resourceType === "OperationOutcome" &&
+    (outcome.issue ?? []).some((i: Json) => i.severity === "error" && String(i.expression?.[0] ?? "").startsWith("Bundle.entry["));
+}
+
 async function checkValidator(): Promise<Finding> {
   const fix = "Start it with: bun run validator (ready in about 15 s)";
   const scenarios = await Promise.all((await listScenarios()).map((s) => loadScenario(s.name)));
@@ -47,7 +53,7 @@ async function checkValidator(): Promise<Finding> {
       headers: { "Content-Type": "application/fhir+json", Accept: "application/fhir+json" },
     });
     const outcome = (await res.json()) as Json;
-    if (outcome?.resourceType !== "OperationOutcome") return { state: "down", detail: "Something else is answering on this address", fix };
+    if (!res.ok || !looksValidated(outcome)) return { state: "down", detail: "Something else is answering on this address", fix };
     const missing = missingProfiles(wanted.map(([, p]) => p), outcome);
     const lacking = scenarios.filter((s) => Object.values(s.config.profiles).some((p) => missing.includes(p))).map((s) => s.config.title);
     if (lacking.length) return { state: "down", detail: `Running, but without the IG for: ${lacking.join(", ")}`, fix: "Stop it and start it again with: bun run validator" };

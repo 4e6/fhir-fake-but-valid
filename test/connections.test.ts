@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeFinding, lastClaudeCall, missingProfiles } from "../src/connections.ts";
+import { claudeFinding, lastClaudeCall, looksValidated, missingProfiles } from "../src/connections.ts";
 
 test("missingProfiles finds the profiles the validator doesn't have", () => {
   const issue = (id: string, text: string) => ({ severity: "warning", details: { text }, extension: [{ url: "x/operationoutcome-message-id", valueCode: id }] });
@@ -31,4 +31,9 @@ test("lastClaudeCall reads the newest run and skips calls that never reached Cla
   add("b", [{ error: "claude exited with code 1:  limit" }, { error: "run aborted" }], 2000);
   add("c", [{ output: 5 }], 1000);
   expect(lastClaudeCall(dir)).toEqual({ at: 2000_000, error: "limit" });
+});
+
+test("another FHIR server's OperationOutcome doesn't pass for the validator's", async () => {
+  expect(looksValidated({ resourceType: "OperationOutcome", issue: [{ severity: "error", code: "not-found", details: { text: "POST /validateResource not found" } }] })).toBe(false);
+  expect(looksValidated(await Bun.file(import.meta.dir + "/fixtures/bundle-broken.oo.json").json())).toBe(true);
 });

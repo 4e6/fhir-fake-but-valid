@@ -34,4 +34,22 @@ bun test                                 # NET=1 bun test also calls the validat
 
 Error counts shown are distinct rule violations per resource; a patient loads only at 0 errors of any kind, with the planned number of Patients, Conditions and Observations. Each run keeps its plan, every round's bundle and issues, and `summary.json` in `runs/<id>/`.
 
-To add an IG: put a folder in `scenarios/` (config, population text, palette), a prompt in `prompts/` and a sketch schema in `src/scenarios.ts`, and start the validator with the IG.
+### Use another IG
+
+On the page, open "Use another IG", or from the terminal:
+
+```sh
+bun run src/cli.ts ig load hl7.fhir.uv.ips            # from packages.fhir.org; the page also takes a .tgz file
+bun run src/cli.ts ig create "A travel clinic ..."    # Claude writes the profiles and code lists, the validator checks them
+bun run src/cli.ts ig prepare <id> --profiles Patient-uv-ips,Condition-uv-ips --patients "Older adults with ..."
+bun run src/cli.ts run --scenario <id> --n 5 --mode code
+```
+
+`prepare` reads the chosen profiles (8 at most), has Claude decide what to plan per patient, looks up every code it picked, and uploads the profiles and what they depend on to Aidbox. Everything is kept in `igs/<id>/` (git-ignored): the IG in `package/`, the instructions for Claude in `guide.md`, the plan format in `recipe.json`. The IG is loaded into the running validator again before every run.
+
+- FHIR R4 only, and only IGs that don't bring a US Core newer than 9.0.0: the validator uses the newest one it has for everybody. For the same reason, an IG built on an older US Core is checked against 9.0.0.
+- 0 errors on a created IG means it's well-formed, not that it says what you meant. Read the summary before you prepare it.
+- If Aidbox refuses part of an IG, the run says so: the HL7 validator still checks the patients, Aidbox only in part.
+- IG jobs and runs take turns, because they share the validator.
+
+To build in a scenario with hand-written instructions instead, put a folder in `scenarios/` (config, population text, palette), a prompt in `prompts/` and a sketch schema in `src/scenarios.ts`, and start the validator with the IG.

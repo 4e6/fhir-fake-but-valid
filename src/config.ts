@@ -29,6 +29,8 @@ export const config = {
   runsDir: join(ROOT, "runs"),
   /** IGs the user loaded or created; git-ignored. */
   igsDir: join(ROOT, "igs"),
+  /** The functions Claude wrote once per scenario ("instant" mode); git-ignored. */
+  generatorsDir: join(ROOT, "generators"),
   registryUrl: "https://packages.fhir.org",
   fhirCacheDir: join(homedir(), ".fhir", "packages"),
 };

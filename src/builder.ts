@@ -10,21 +10,21 @@ import type { Bundle, LlmBackend, LlmRole, PaletteEntry, ValidationIssue } from 
 const SYSTEM = "You write small, correct JavaScript modules that build FHIR resources. Output only code.";
 
 /** Takes the module out of a code fence, if there is one. */
-export function extractCode(text: string): string {
+export function extractCode(text: string, exportName = "build"): string {
   const fence = text.match(/```(?:js|javascript|mjs)?\s*\n([\s\S]*?)\n?```/i);
   const code = (fence ? fence[1]! : text).trim();
-  if (!/export\s+(function|const)\s+build\b/.test(code)) throw new Error("The model's answer has no exported build function");
+  if (!new RegExp(`export\\s+(function|const)\\s+${exportName}\\b`).test(code)) throw new Error(`The model's answer has no exported ${exportName} function`);
   return code + "\n";
 }
 
-async function completeCode(backend: LlmBackend, role: LlmRole, user: string): Promise<string> {
+export async function completeCode(backend: LlmBackend, role: LlmRole, user: string, exportName = "build", system = SYSTEM): Promise<string> {
   let ask = user;
   for (let attempt = 0; ; attempt++) {
-    const res = await backend.complete({ role, system: SYSTEM, user: ask, maxTokens: config.maxTokens });
+    const res = await backend.complete({ role, system, user: ask, maxTokens: config.maxTokens });
     if (res.stopReason === "refusal") throw new RefusalError(`The model refused (${role}): ${res.text.slice(0, 300)}`);
     try {
       if (res.stopReason === "max_tokens") throw new Error("The module was cut off at the token limit; write it more compactly");
-      return extractCode(res.text);
+      return extractCode(res.text, exportName);
     } catch (e) {
       if (attempt) throw e;
       ask = `${user}\n\nYour previous answer was unusable: ${(e as Error).message}.`;

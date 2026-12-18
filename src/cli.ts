@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { config } from "./config.ts";
 import { defaultDeps, startRun, type Summary } from "./pipeline.ts";
+import type { IgRecord, Job } from "./igs.ts";
 import { GENERATOR_MODES, maxPatients, type GeneratorMode, type LoadedRef, type RunEvent } from "./types.ts";
 
 const tty = !!process.stdout.isTTY;
@@ -10,6 +11,10 @@ const red = (s: string) => c(31, s), green = (s: string) => c(32, s), dim = (s: 
 
 const USAGE = `Usage:
   bun run src/cli.ts run --scenario <name> --n <1..200, code mode 1..500> [--mode guided|memory|code] [--k <concurrency>]
+  bun run src/cli.ts ig load <package[#version]>      load an IG from the FHIR registry
+  bun run src/cli.ts ig create "<description>"        have Claude write one
+  bun run src/cli.ts ig prepare <id> [--profiles <name,name>] [--patients "<description>"]
+  bun run src/cli.ts ig list
   bun run src/cli.ts palette verify <scenario>
   bun run src/cli.ts cleanup <runDir|all>
   bun run src/cli.ts report <runDir>`;
@@ -122,6 +127,7 @@ async function cmdRun(args: string[]): Promise<number> {
     else if (e.type === "raw") console.log(`${e.patientId} raw ${e.distinctErrors} errors`);
     else if (e.type === "round") console.log(`${e.patientId} r${e.round} ${e.distinctErrors} errors`);
     else if (e.type === "patient_done") console.log(`${e.patientId} ${e.status.toUpperCase()} after ${e.rounds} repairs${e.reason ? ` (${e.stage}: ${e.reason})` : ""}`);
+    else if (e.type === "note") console.log(`NOTE: ${e.text}`);
     else if (e.type === "run_failed") console.log(`RUN FAILED: ${e.reason}`);
   };
   let started = false;
@@ -153,6 +159,34 @@ async function cmdRun(args: string[]): Promise<number> {
   console.log(`loaded ${s.loaded}, failed ${s.failed} of ${s.planned} planned, ${s.seconds}s, cost $${(s.usage.costUsd ?? 0).toFixed(2)}`);
   console.log(`run dir: ${dir}`);
   return s.loaded > 0 ? 0 : 1;
+}
+
+async function cmdIg(args: string[]): Promise<number> {
+  const igs = await import("./igs.ts");
+  const [sub, target, ...rest] = args;
+  const show = (r: IgRecord) => {
+    console.log(`${r.id}: ${r.title} [${r.status}]${r.error ? ` ${r.error}` : ""}`);
+    for (const p of r.profiles) console.log(`  ${r.chosen.includes(p.url) ? "*" : " "} ${p.url.split("/").pop()} (${p.type}) needs: ${p.needs.join(", ") || "-"}`);
+    for (const x of r.aidboxRefused ?? []) console.log(`  Aidbox refused ${x.resource}: ${x.reason}`);
+  };
+  if (sub === "list") { for (const r of igs.listIgs()) console.log(`${r.id.padEnd(42)} ${r.status.padEnd(8)} ${r.title}`); return 0; }
+  if (!target) die(USAGE);
+  let job: Job;
+  if (sub === "load") job = igs.startLoad(target);
+  else if (sub === "create") job = igs.startCreate(target);
+  else if (sub === "prepare") {
+    const f = parseFlags(rest), r = igs.readIg(target);
+    if (!r) die(`No IG "${target}"; see: ig list`);
+    const names = f.profiles?.split(",");
+    const urls = names ? names.map((n) => r.profiles.find((p) => p.url.split("/").pop() === n)?.url ?? die(`No profile "${n}" in this IG`)) : r.chosen;
+    job = igs.startPrepare(target, urls, f.patients ?? r.population);
+  } else die(USAGE);
+  let step = "";
+  const timer = setInterval(() => { if (job.record.step && job.record.step !== step) console.log(`${(step = job.record.step)}...`); }, 200);
+  const r = await job.done;
+  clearInterval(timer);
+  show(r);
+  return r.status === "failed" ? 1 : 0;
 }
 
 async function cmdCleanup(args: string[]): Promise<number> {
@@ -192,6 +226,7 @@ async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
     case "run": return cmdRun(rest);
+    case "ig": return cmdIg(rest);
     case "cleanup": return cmdCleanup(rest);
     case "palette": {
       if (rest[0] !== "verify" || !rest[1]) die(`Usage: palette verify <scenario>`);

@@ -93,6 +93,22 @@ export async function preload(paths: string[]): Promise<void> {
   }
 }
 
+/**
+ * Stores one profile, ValueSet or CodeSystem; returns the reason when Aidbox refuses it. Never replaces a different
+ * resource that happens to have the same id, because this may be somebody's own Aidbox.
+ */
+export async function putCanonical(resource: Json): Promise<string | undefined> {
+  const path = `/fhir/${resource.resourceType}/${resource.id}`;
+  const existing = await call("GET", path);
+  const old: Json = await existing.json().catch(() => ({}));
+  if (existing.ok) {
+    if (old.url !== resource.url) return `Aidbox already has another ${resource.resourceType} with the id ${resource.id}`;
+    if (old.version === resource.version) return undefined;
+  }
+  const res = await call("PUT", path, resource);
+  return res.ok ? undefined : describe(await res.json().catch(() => ({})), res.status);
+}
+
 export async function deleteRefs(refs: LoadedRef[]): Promise<number> {
   const rank = (t: string) => (t === "Observation" ? 0 : t === "Condition" ? 1 : t === "Patient" ? 3 : 2);
   const ordered = [...refs].sort((a, b) => rank(a.resourceType) - rank(b.resourceType));

@@ -91,6 +91,7 @@ export function makeDeps(o: FakeOpts = {}): Deps {
       return { ok: true as const, refs: [{ resourceType: "Patient", id: "x" + ++seq }], patientLink: "http://aidbox/p/" + pid };
     },
     preload: async () => {},
+    prepareIg: async () => undefined,
     deleteRefs: async (r: any[]) => r.length,
   } as Deps;
 }

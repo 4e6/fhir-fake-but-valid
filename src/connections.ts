@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { countGenerated } from "./aidbox.ts";
 import { config } from "./config.ts";
-import { listScenarios, loadScenario } from "./scenarios.ts";
+import { listBuiltIn, loadScenario } from "./scenarios.ts";
 import type { Json } from "./types.ts";
 
 export type ConnectionState = "ok" | "warn" | "down";
@@ -41,7 +41,7 @@ export function looksValidated(outcome: Json): boolean {
 
 async function checkValidator(): Promise<Finding> {
   const fix = "Start it with: bun run validator (ready in about 15 s)";
-  const scenarios = await Promise.all((await listScenarios()).map((s) => loadScenario(s.name)));
+  const scenarios = await Promise.all((await listBuiltIn()).map((s) => loadScenario(s.name)));
   const wanted = scenarios.flatMap((s) => Object.entries(s.config.profiles));
   const bundle = {
     resourceType: "Bundle", type: "collection",
@@ -57,7 +57,7 @@ async function checkValidator(): Promise<Finding> {
     const missing = missingProfiles(wanted.map(([, p]) => p), outcome);
     const lacking = scenarios.filter((s) => Object.values(s.config.profiles).some((p) => missing.includes(p))).map((s) => s.config.title);
     if (lacking.length) return { state: "down", detail: `Running, but without the IG for: ${lacking.join(", ")}`, fix: "Stop it and start it again with: bun run validator" };
-    return { state: "ok", detail: `Profiles loaded for all ${scenarios.length} scenarios` };
+    return { state: "ok", detail: `Profiles loaded for both built-in IGs; yours are loaded when a run starts` };
   } catch (e) {
     if (isTimeout(e)) return { state: "warn", detail: `No answer within ${TIMEOUT_MS / 1000} s; it may be busy with a run`, fix: "If no run is active, restart it: bun run validator" };
     return { state: "down", detail: "Not running", fix };

@@ -27,25 +27,47 @@ export function parseOutcome(oo: Json): ValidationIssue[] {
   });
 }
 
-export async function validateBundle(bundle: Bundle): Promise<ValidationIssue[]> {
-  let oo: Json;
+async function post(path: string, body: Json, contentType = "application/fhir+json"): Promise<Json> {
   try {
-    const res = await fetch(`${config.validatorUrl}/validateResource`, {
+    const res = await fetch(`${config.validatorUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/fhir+json", Accept: "application/fhir+json" },
-      body: JSON.stringify(bundle),
+      headers: { "Content-Type": contentType, Accept: "application/fhir+json" },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(config.serviceTimeoutMs),
     });
-    oo = await res.json();
+    return await res.json();
   } catch (e) {
     throw new ValidatorUnavailableError(
       `Validator at ${config.validatorUrl} is unreachable or not answering (${(e as Error).message}). Start it with: bun run validator`,
     );
   }
+}
+
+/** One resource, without the Bundle checks. */
+export async function validateResource(resource: Json): Promise<ValidationIssue[]> {
+  const oo = await post("/validateResource", resource);
   if (oo?.resourceType !== "OperationOutcome") {
     throw new ValidatorUnavailableError(`Validator at ${config.validatorUrl} did not return an OperationOutcome`);
   }
-  return [...parseOutcome(oo), ...checkReferences(bundle)];
+  return parseOutcome(oo);
+}
+
+export async function validateBundle(bundle: Bundle): Promise<ValidationIssue[]> {
+  return [...(await validateResource(bundle)), ...checkReferences(bundle)];
+}
+
+/** Adds an IG to the running validator. The source must come from this app, never from a request: the jar reads any path it gets. */
+export async function loadIg(source: string): Promise<void> {
+  const oo = await post("/loadIG", { ig: source }, "application/json");
+  const bad = (oo?.issue ?? []).find((i: Json) => i.severity === "error" || i.severity === "fatal");
+  if (bad || oo?.resourceType !== "OperationOutcome") throw new Error(`The validator couldn't load the IG: ${bad?.details?.text ?? "unexpected answer"}`);
+}
+
+/** Fills in the snapshot of a profile that only has a differential. Its IG must be loaded. */
+export async function snapshot(profile: Json): Promise<Json> {
+  const out = await post("/snapshot", profile);
+  if (!out?.snapshot?.element) throw new Error(`The validator couldn't expand ${profile.url}: ${out?.issue?.[0]?.details?.text ?? "no snapshot"}`);
+  return out;
 }
 
 export function isError(i: ValidationIssue): boolean {

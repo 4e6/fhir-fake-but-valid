@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { LlmRole } from "./types.ts";
 
@@ -26,4 +27,8 @@ export const config = {
   port: Number(process.env.PORT ?? 3000),
   sourceTag: "urn:fake-but-valid",
   runsDir: join(ROOT, "runs"),
+  /** IGs the user loaded or created; git-ignored. */
+  igsDir: join(ROOT, "igs"),
+  registryUrl: "https://packages.fhir.org",
+  fhirCacheDir: join(homedir(), ".fhir", "packages"),
 };

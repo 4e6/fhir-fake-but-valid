@@ -3,3 +3,4 @@ tools/*.jar
 node_modules/
 runs/
 .claude/worktrees/
+igs/

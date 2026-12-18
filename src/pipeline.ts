@@ -30,15 +30,17 @@ export interface Deps {
     { ok: true; refs: LoadedRef[]; patientLink?: string } | { ok: false; reason: string; outcome: Json }
   >;
   preload(paths: string[]): Promise<void>;
+  /** IGs added by the user: loads it into the validator and Aidbox; returns a note for the user if Aidbox refused part of it. */
+  prepareIg(scenario: ScenarioConfig): Promise<string | undefined>;
   deleteRefs(refs: LoadedRef[]): Promise<number>;
 }
 
 let realDeps: Deps | undefined;
 export async function defaultDeps(): Promise<Deps> {
   if (realDeps) return realDeps;
-  const [sc, llm, pl, ge, re, no, va, ai, bu] = await Promise.all([
+  const [sc, llm, pl, ge, re, no, va, ai, bu, ig] = await Promise.all([
     import("./scenarios.ts"), import("./llm/index.ts"), import("./planner.ts"), import("./generator.ts"),
-    import("./repairer.ts"), import("./normalize.ts"), import("./validator.ts"), import("./aidbox.ts"), import("./builder.ts"),
+    import("./repairer.ts"), import("./normalize.ts"), import("./validator.ts"), import("./aidbox.ts"), import("./builder.ts"), import("./igs.ts"),
   ]);
   realDeps = {
     selectBackend: () => llm.selectBackend(),
@@ -47,7 +49,7 @@ export async function defaultDeps(): Promise<Deps> {
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
-    checkAidbox: ai.checkAidbox, loadBundle: ai.loadBundle, preload: ai.preload, deleteRefs: ai.deleteRefs,
+    checkAidbox: ai.checkAidbox, loadBundle: ai.loadBundle, preload: ai.preload, prepareIg: ig.prepareIg, deleteRefs: ai.deleteRefs,
   };
   return realDeps;
 }
@@ -180,8 +182,13 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     try { await deps.checkAidbox(); } catch (e) { throw new Error(msg(e)); }
     try { await deps.validateBundle({ resourceType: "Bundle", type: "transaction", entry: [] }); }
     catch (e) { throw new Error(isValidatorDown(e) ? `Validator is not reachable: ${msg(e)}` : `Validator preflight failed: ${msg(e)}`); }
-    try { await deps.preload(scenario.config.aidboxPreload ?? []); }
-    catch (e) { throw new Error(`Aidbox refused the scenario's preload: ${msg(e)}`); }
+    if (scenario.config.igSource) {
+      const note = await deps.prepareIg(scenario.config);
+      if (note) log.emit({ type: "note", text: note });
+    } else {
+      try { await deps.preload(scenario.config.aidboxPreload ?? []); }
+      catch (e) { throw new Error(`Aidbox refused the scenario's preload: ${msg(e)}`); }
+    }
 
     // LLM calls go through the semaphore and the usage log.
     const sem = new Semaphore(opts.k ?? (mode === "code" ? config.codeModeConcurrency : config.concurrency[backend0.name]) ?? 3);

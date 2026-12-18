@@ -20,7 +20,10 @@ const MEMORY_SYSTEM = "You write synthetic FHIR R4 test data. Output only JSON."
 
 export async function generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode = "guided"): Promise<Bundle> {
   if (mode === "memory") {
-    const profiles = Object.entries(scenario.config.profiles).map(([type, url]) => `- ${type}: ${url}`).join("\n");
+    const profiles = [
+      ...Object.entries(scenario.config.profiles),
+      ...Object.entries(scenario.config.multiProfiles ?? {}).flatMap(([type, urls]) => urls.map((u) => [type, u])),
+    ].map(([type, url]) => `- ${type}: ${url}`).join("\n");
     const user = (await template("memory-user.md"))
       .replace("{{title}}", () => scenario.config.title)
       .replace("{{profiles}}", () => profiles)

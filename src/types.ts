@@ -57,6 +57,24 @@ export interface ScenarioConfig {
   identifierSystem: string;
   /** Paths relative to the repo root, in the order to PUT them. */
   aidboxPreload: string[];
+  /** IGs added by the user: types with several chosen profiles, where the LLM picks one per resource. */
+  multiProfiles?: Record<string, string[]>;
+  /** IGs added by the user: what the validator loads before a run, a package id or a path relative to the repo root. */
+  igSource?: string;
+}
+
+/** IGs added by the user: how to plan patients for it. Written by the LLM, checked by code. */
+export interface Recipe {
+  records: RecipeRecord[];
+}
+export interface RecipeRecord {
+  /** Name of the list in the sketch; "patient" is the single Patient. */
+  key: string;
+  type: string;
+  /** Absent for a plain Patient, when the IG has no chosen Patient profile. */
+  profile?: string;
+  perPatient: string;
+  fields: { name: string; type: "string" | "date" | "number" | "boolean" | "code"; description: string; codes: string[] }[];
 }
 
 export interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number }
@@ -88,6 +106,8 @@ export type RunEventBody =
   | { type: "normalized"; patientId: string; round: number; fixes: string[] }
   | { type: "round"; patientId: string; round: number; errors: number; distinctErrors: number; warnings: number }
   | { type: "patient_done"; patientId: string; status: "loaded" | "failed"; rounds: number; stage?: string; reason?: string; link?: string }
+  /** Something the user should know that doesn't stop the run. */
+  | { type: "note"; text: string }
   | { type: "run_failed"; reason: string }
   | { type: "run_done"; loaded: number; failed: number; seconds: number; usage: Usage };
 export type RunEvent = RunEventBody & { runId: string; ts: string };

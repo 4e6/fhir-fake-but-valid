@@ -1,9 +1,9 @@
-import { mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
 import { RunLog } from "./events.ts";
 import type {
-  Bundle, IssueCounts, Json, LlmBackend, LlmRequest, LlmResponse, LoadedRef, ScenarioConfig, Usage, ValidationIssue,
+  Bundle, GeneratorMode, IssueCounts, Json, LlmBackend, LlmRequest, LlmResponse, LoadedRef, ScenarioConfig, Usage, ValidationIssue,
 } from "./types.ts";
 import type { Scenario, Sketch } from "./scenarios.ts";
 
@@ -13,10 +13,11 @@ export interface Deps {
   loadScenario(name: string): Promise<Scenario>;
   listScenarios(): Promise<{ name: string; title: string }[]>;
   planPatients(backend: LlmBackend, scenario: Scenario, n: number): AsyncGenerator<Sketch[]>;
-  generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch): Promise<Bundle>;
-  repairBundle(backend: LlmBackend, scenario: Scenario, bundle: Bundle, issues: ValidationIssue[]): Promise<Bundle>;
+  generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode): Promise<Bundle>;
+  repairBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, bundle: Bundle, issues: ValidationIssue[]): Promise<Bundle>;
   normalize(bundle: Bundle, scenario: ScenarioConfig): { bundle: Bundle; fixes: string[] };
   validateBundle(bundle: Bundle): Promise<ValidationIssue[]>;
+  checkCompleteness(scenario: Scenario, sketch: Sketch, bundle: Bundle): ValidationIssue[];
   countIssues(issues: ValidationIssue[]): IssueCounts;
   isError(i: ValidationIssue): boolean;
   checkAidbox(): Promise<void>;
@@ -36,7 +37,7 @@ export async function defaultDeps(): Promise<Deps> {
   ]);
   realDeps = {
     selectBackend: () => llm.selectBackend(),
-    loadScenario: sc.loadScenario, listScenarios: sc.listScenarios,
+    loadScenario: sc.loadScenario, listScenarios: sc.listScenarios, checkCompleteness: sc.checkCompleteness,
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
@@ -71,7 +72,7 @@ class Aborted extends Error {}
 
 export interface StageCount { errors: number; distinctErrors: number }
 export interface Summary {
-  scenario: string; n: number; backend: string; models: Record<string, string>;
+  scenario: string; mode: GeneratorMode; n: number; backend: string; models: Record<string, string>;
   finished: boolean; status: "running" | "done" | "failed"; failReason?: string;
   planned: number; loaded: number; failed: number; seconds: number; usage: Usage;
   /** Per stage: patients that reached it and their own counts; `carried` adds each finished patient's last count to stages it never reached, so stages are comparable over the same patients. */
@@ -84,7 +85,7 @@ export interface Summary {
 }
 
 export interface StartOpts {
-  scenario: string; n: number; k?: number;
+  scenario: string; n: number; k?: number; mode?: GeneratorMode;
   onEvent?: (e: import("./types.ts").RunEvent) => void;
   deps?: Deps;
   /** Tests only: where run dirs go. */
@@ -96,10 +97,15 @@ const stageKey = (s: "raw" | number) => (s === "raw" ? "raw" : `r${s}`);
 export function startRun(opts: StartOpts): { runId: string; dir: string; log: RunLog; done: Promise<Summary> } {
   const runsDir = opts.runsDir ?? config.runsDir;
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-  let runId = `${stamp}-${opts.scenario.replace(/[^A-Za-z0-9_-]/g, "_")}`;
-  for (let i = 2; existsSync(join(runsDir, runId)); i++) runId = `${stamp}-${opts.scenario}-${i}`;
+  const base = `${stamp}-${opts.scenario.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+  mkdirSync(runsDir, { recursive: true });
+  // A plain mkdir is atomic, so two processes starting in the same second can't share a run dir.
+  let runId = base;
+  for (let i = 2; ; i++) {
+    try { mkdirSync(join(runsDir, runId)); break; }
+    catch (e) { if ((e as { code?: string }).code !== "EEXIST") throw e; runId = `${base}-${i}`; }
+  }
   const dir = join(runsDir, runId);
-  mkdirSync(dir, { recursive: true });
   const log = new RunLog(runId, dir);
   if (opts.onEvent) log.subscribe(opts.onEvent);
   const done = execute(opts, log, dir);
@@ -108,6 +114,7 @@ export function startRun(opts: StartOpts): { runId: string; dir: string; log: Ru
 }
 
 async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summary> {
+  const mode = opts.mode ?? "guided";
   const t0 = Date.now();
   const seconds = () => Math.round((Date.now() - t0) / 100) / 10;
   const stageNames = ["raw", ...Array.from({ length: config.maxRepairs + 1 }, (_, i) => `r${i}`)];
@@ -142,7 +149,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     const repairsUsed: Record<string, number> = {};
     for (const r of finished.values()) repairsUsed[r] = (repairsUsed[r] ?? 0) + 1;
     return {
-      scenario: opts.scenario, n: opts.n, backend: backendName, models,
+      scenario: opts.scenario, mode, n: opts.n, backend: backendName, models,
       finished: done, status: !done ? "running" : failReason ? "failed" : "done", ...(failReason ? { failReason } : {}),
       planned: sketches.length, loaded, failed, seconds: seconds(), usage: { ...totalUsage }, stages, latest, repairsUsed,
     };
@@ -161,7 +168,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     const backend0 = await deps.selectBackend();
     const scenario = await deps.loadScenario(opts.scenario);
     backendName = backend0.name;
-    log.emit({ type: "run_started", scenario: opts.scenario, title: scenario.config.title, n: opts.n, backend: backendName, models: config.models });
+    log.emit({ type: "run_started", scenario: opts.scenario, title: scenario.config.title, mode, n: opts.n, backend: backendName, models: config.models });
 
     // Preflight, before any LLM call.
     try { await deps.checkAidbox(); } catch (e) { throw new Error(msg(e)); }
@@ -195,9 +202,12 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
     const check = () => { if (aborted) throw new Aborted("run aborted"); };
 
+    const validate = async (sketch: Sketch, b: Bundle) =>
+      [...(await deps.validateBundle(b)), ...deps.checkCompleteness(scenario, sketch, b)];
+
     /** Raw validation never throws on odd output; other failures become one synthetic error. */
-    async function validateRaw(b: Bundle): Promise<ValidationIssue[]> {
-      try { return await deps.validateBundle(b); }
+    async function validateRaw(sketch: Sketch, b: Bundle): Promise<ValidationIssue[]> {
+      try { return await validate(sketch, b); }
       catch (e) {
         if (isValidatorDown(e)) throw e;
         return [{ severity: "error", message: `Raw output could not be validated: ${msg(e)}`, expression: "Bundle", messageId: "LOCAL_raw_unvalidatable" }];
@@ -236,11 +246,11 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       };
       try {
         check();
-        const generated = await deps.generateBundle(backend, scenario, sketch);
+        const generated = await deps.generateBundle(backend, scenario, sketch, mode);
         write(`${pid}/raw.bundle.json`, generated);
         stage = "validate";
         check();
-        const rawIssues = await validateRaw(generated);
+        const rawIssues = await validateRaw(sketch, generated);
         const rc = record(pid, "raw", rawIssues, generated);
         log.emit({ type: "raw", patientId: pid, errors: rc.errors, distinctErrors: rc.distinctErrors, warnings: rc.warnings });
 
@@ -250,7 +260,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
         log.emit({ type: "normalized", patientId: pid, round: 0, fixes: n.fixes });
         stage = "validate";
         check();
-        let issues = await deps.validateBundle(bundle);
+        let issues = await validate(sketch, bundle);
         write(`${pid}/round0.bundle.json`, bundle);
         let c = record(pid, 0, issues, bundle);
         log.emit({ type: "round", patientId: pid, round: 0, errors: c.errors, distinctErrors: c.distinctErrors, warnings: c.warnings });
@@ -259,11 +269,11 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
           rounds = k;
           check();
           try {
-            const repaired = await deps.repairBundle(backend, scenario, bundle, issues.filter(deps.isError));
+            const repaired = await deps.repairBundle(backend, scenario, sketch, bundle, issues.filter(deps.isError));
             n = deps.normalize(repaired, scenario.config);
             log.emit({ type: "normalized", patientId: pid, round: k, fixes: n.fixes });
             check();
-            const newIssues = await deps.validateBundle(n.bundle);
+            const newIssues = await validate(sketch, n.bundle);
             bundle = n.bundle; issues = newIssues;
             write(`${pid}/round${k}.bundle.json`, bundle);
             c = record(pid, k, issues, bundle);

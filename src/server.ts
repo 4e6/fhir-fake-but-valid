@@ -120,7 +120,9 @@ export function createServer(opts: ServerOpts = {}) {
         const names = (await deps.listScenarios()).map((s) => s.name);
         if (typeof body?.scenario !== "string" || !names.includes(body.scenario)) return json({ error: `unknown scenario; available: ${names.join(", ")}` }, 400);
         if (active) return json({ error: "a run is already active", runId: active }, 409); // re-check after awaits
-        const run = startRun({ scenario: body.scenario, n, k, deps, runsDir: opts.runsDir });
+        const mode = body.mode ?? "guided";
+        if (mode !== "guided" && mode !== "memory") return json({ error: "mode must be guided or memory" }, 400);
+        const run = startRun({ scenario: body.scenario, n, k, mode, deps, runsDir: opts.runsDir });
         active = latest = run.runId;
         live.set(run.runId, run.log);
         run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });

@@ -50,6 +50,10 @@
 
   <div class="controls">
     <select id="scenario" aria-label="Scenario"></select>
+    <select id="mode" aria-label="First draft">
+      <option value="memory">First draft: LLM from memory</option>
+      <option value="guided">First draft: with IG guide + verified codes</option>
+    </select>
     <label>Patients <input id="n" type="number" min="1" max="200" value="5"></label>
     <button id="run">Run</button>
     <select id="past" aria-label="Past runs"><option value="">Open a past run...</option></select>
@@ -78,7 +82,7 @@ const $ = (id) => document.getElementById(id);
 let state, es = null, timer = null, shown = null, tween = null;
 
 function fresh() {
-  return { runId: null, scenario: "", title: "", backend: "", n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
+  return { runId: null, scenario: "", title: "", backend: "", mode: "", n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
            ended: false, failedReason: null, planned: false, loaded: 0, failed: 0 };
 }
 state = fresh();
@@ -100,7 +104,7 @@ function apply(e) {
   const p = (id) => state.patients.get(id);
   switch (e.type) {
     case "run_started":
-      state.runId = e.runId; state.scenario = e.scenario; state.title = e.title; state.backend = e.backend; state.n = e.n;
+      state.runId = e.runId; state.scenario = e.scenario; state.title = e.title; state.backend = e.backend; state.mode = e.mode || "guided"; state.n = e.n;
       state.t0 = Date.parse(e.ts); break;
     case "plan_ready":
       state.planned = true;
@@ -190,7 +194,7 @@ function render() {
   const rawTot = tot[0];
   $("heroSub").textContent = now === null ? "no validation yet"
     : (rawTot !== null ? "raw LLM output: " + rawTot + "   now: " + now : "now: " + now) + "   (" + state.patients.size + " patients)";
-  $("meta").textContent = state.backend ? "backend: " + state.backend + (state.title ? "  |  " + state.title : "") : "";
+  $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + (state.mode === "memory" ? "LLM from memory" : "with IG guide") + "  |  backend: " + state.backend : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
@@ -254,6 +258,8 @@ function attach(runId) {
   state = fresh(); state.runId = runId; shown = null;
   render();
   es = new EventSource("/api/runs/" + encodeURIComponent(runId) + "/events");
+  // The server replays the whole history on every (re)connect, so start from scratch each time.
+  es.onopen = () => { state = fresh(); state.runId = runId; };
   es.onmessage = (m) => {
     let e; try { e = JSON.parse(m.data); } catch { return; }
     apply(e); render();
@@ -299,7 +305,7 @@ $("run").onclick = async () => {
   banner("");
   const n = Number($("n").value);
   const res = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ scenario: $("scenario").value, n }) }).catch(() => null);
+    body: JSON.stringify({ scenario: $("scenario").value, mode: $("mode").value, n }) }).catch(() => null);
   if (!res) return banner("Cannot reach the server.", "");
   const body = await res.json().catch(() => ({}));
   if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId); }

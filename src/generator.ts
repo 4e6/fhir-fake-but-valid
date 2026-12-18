@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { config, ROOT } from "./config.ts";
 import { completeJson } from "./llm/index.ts";
 import { sketchPalette, type Scenario, type Sketch } from "./scenarios.ts";
-import type { Bundle, LlmBackend } from "./types.ts";
+import type { Bundle, GeneratorMode, LlmBackend } from "./types.ts";
 
 const templates = new Map<string, string>();
 export async function template(name: string): Promise<string> {
@@ -16,7 +16,17 @@ export function checkBundle(b: any): Bundle {
   return b as Bundle;
 }
 
-export async function generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch): Promise<Bundle> {
+const MEMORY_SYSTEM = "You write synthetic FHIR R4 test data. Output only JSON.";
+
+export async function generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode = "guided"): Promise<Bundle> {
+  if (mode === "memory") {
+    const profiles = Object.entries(scenario.config.profiles).map(([type, url]) => `- ${type}: ${url}`).join("\n");
+    const user = (await template("memory-user.md"))
+      .replace("{{title}}", () => scenario.config.title)
+      .replace("{{profiles}}", () => profiles)
+      .replace("{{sketch}}", () => JSON.stringify(sketch, null, 1));
+    return checkBundle(await completeJson(backend, { role: "generator", system: MEMORY_SYSTEM, user, maxTokens: config.maxTokens }));
+  }
   const user = (await template("generator-user.md"))
     .replace("{{sketch}}", () => JSON.stringify(sketch, null, 1))
     .replace("{{palette}}", () => JSON.stringify(sketchPalette(scenario, sketch), null, 1));

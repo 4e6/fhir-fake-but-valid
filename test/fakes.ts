@@ -55,7 +55,7 @@ export function makeDeps(o: FakeOpts = {}): Deps {
       if (o.generateThrows?.(sk.id)) throw new Error("LLM exploded");
       return bundleWith((o.rawErrs ?? (() => 3))(sk.id), { pid: sk.id, k: 0 });
     },
-    async repairBundle(b: any, _s: any, bundle: any) {
+    async repairBundle(b: any, _s: any, _sk: any, bundle: any) {
       const pid = bundle.entry[0].resource.pid, k = (attempts.get(pid) ?? 0) + 1;
       attempts.set(pid, k);
       await b.complete({ role: "repairer", system: "", user: "", maxTokens: 1 });
@@ -68,6 +68,7 @@ export function makeDeps(o: FakeOpts = {}): Deps {
       const e = bundle.entry?.[0]?.resource?.errs ?? 0;
       return Array.from({ length: e }, (_, i): ValidationIssue => ({ severity: "error", message: "bad " + i, expression: "Bundle.entry[0].resource.x", messageId: "m" + i, entryIndex: 0 }));
     },
+    checkCompleteness: () => [],
     countIssues: (issues: ValidationIssue[]) => ({ errors: issues.length, distinctErrors: issues.length, warnings: 0 }),
     isError: (i: ValidationIssue) => i.severity === "error" || i.severity === "fatal",
     checkAidbox: async () => {},

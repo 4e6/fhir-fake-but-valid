@@ -84,3 +84,13 @@ describe("scenario helpers", () => {
     expect(s.conditions).toEqual([]);
   });
 });
+
+test("checkCompleteness: a bundle that lost a planned resource is an error", async () => {
+  const { checkCompleteness, loadScenario } = await import("../src/scenarios.ts");
+  const s = await loadScenario("diabetes");
+  const sketch: any = { id: "p01", given: "A", family: "B", conditions: [{ key: "t2dm" }], labs: [{ key: "hba1c" }, { key: "hba1c" }] };
+  const of = (...types: string[]): any => ({ resourceType: "Bundle", type: "transaction", entry: types.map((resourceType) => ({ resource: { resourceType } })) });
+  expect(checkCompleteness(s, sketch, of("Patient", "Condition", "Observation", "Observation"))).toEqual([]);
+  expect(checkCompleteness(s, sketch, of("Patient", "Condition", "Observation")).map((i) => i.messageId)).toEqual(["LOCAL_incomplete"]);
+  expect(checkCompleteness(s, sketch, of())).toHaveLength(3);
+});

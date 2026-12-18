@@ -9,7 +9,7 @@ const c = (code: number, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const red = (s: string) => c(31, s), green = (s: string) => c(32, s), dim = (s: string) => c(2, s), bold = (s: string) => c(1, s);
 
 const USAGE = `Usage:
-  bun run src/cli.ts run --scenario <name> --n <1..200> [--k <concurrency>]
+  bun run src/cli.ts run --scenario <name> --n <1..200> [--mode guided|memory] [--k <concurrency>]
   bun run src/cli.ts palette verify <scenario>
   bun run src/cli.ts cleanup <runDir|all>
   bun run src/cli.ts report <runDir>`;
@@ -53,8 +53,8 @@ export function applyToTable(rows: Map<string, Row>, e: RunEvent): void {
     case "plan_ready":
       for (const p of e.patients) rows.set(p.id, { name: p.name, stages: {}, status: "waiting" });
       break;
-    case "raw": { const r = rows.get(e.patientId); if (r) { r.stages.raw = e.errors; r.status = "fixing"; } break; }
-    case "round": { const r = rows.get(e.patientId); if (r) r.stages[`r${e.round}`] = e.errors; break; }
+    case "raw": { const r = rows.get(e.patientId); if (r) { r.stages.raw = e.distinctErrors; r.status = "fixing"; } break; }
+    case "round": { const r = rows.get(e.patientId); if (r) r.stages[`r${e.round}`] = e.distinctErrors; break; }
     case "patient_done": {
       const r = rows.get(e.patientId);
       if (r) { r.status = e.status; r.reason = e.reason ? `${e.stage}: ${e.reason}` : undefined; r.link = e.link; }
@@ -94,6 +94,8 @@ async function cmdRun(args: string[]): Promise<number> {
   const n = intFlag(f.n, "n", 1, 200);
   if (n === undefined) die(`--n is required\n${USAGE}`);
   const k = intFlag(f.k, "k", 1, 32);
+  const mode = f.mode ?? "guided";
+  if (mode !== "guided" && mode !== "memory") die(`--mode must be guided or memory, got "${mode}"`);
   const deps = await defaultDeps();
   const known = (await deps.listScenarios()).map((s) => s.name);
   if (!known.includes(f.scenario)) die(`Unknown scenario "${f.scenario}". Available: ${known.join(", ")}`);
@@ -109,18 +111,18 @@ async function cmdRun(args: string[]): Promise<number> {
   };
   const plain = (e: RunEvent) => {
     if (e.type === "plan_ready") console.log(`planned: ${e.patients.map((p) => `${p.id} ${p.name}`).join(", ")}`);
-    else if (e.type === "raw") console.log(`${e.patientId} raw ${e.errors} errors`);
-    else if (e.type === "round") console.log(`${e.patientId} r${e.round} ${e.errors} errors`);
+    else if (e.type === "raw") console.log(`${e.patientId} raw ${e.distinctErrors} errors`);
+    else if (e.type === "round") console.log(`${e.patientId} r${e.round} ${e.distinctErrors} errors`);
     else if (e.type === "patient_done") console.log(`${e.patientId} ${e.status.toUpperCase()} after ${e.rounds} repairs${e.reason ? ` (${e.stage}: ${e.reason})` : ""}`);
     else if (e.type === "run_failed") console.log(`RUN FAILED: ${e.reason}`);
   };
   let started = false;
   const { runId, dir, done } = startRun({
-    scenario: f.scenario, n, k, deps,
+    scenario: f.scenario, n, k, mode, deps,
     onEvent: (e) => {
       if (e.type === "run_started") {
         started = true;
-        header.push(bold(`Fake but Valid: ${e.title}`), dim(`backend ${e.backend}   run ${dir}`), "");
+        header.push(bold(`Fake but Valid: ${e.title}`), dim(`first draft: ${e.mode}   backend ${e.backend}   run ${dir}`), "");
         if (!tty) console.log(`run dir: ${dir}\nbackend: ${e.backend}`);
       }
       applyToTable(rows, e);
@@ -138,7 +140,7 @@ async function cmdRun(args: string[]): Promise<number> {
   }
   if (tty) draw();
   const s = summary;
-  const flow = ["raw", "r0", "r1", "r2", "r3"].filter((k2) => s.stages[k2]?.reached).map((k2) => `${k2} ${s.stages[k2]!.carried.errors}`).join(" -> ");
+  const flow = ["raw", "r0", "r1", "r2", "r3"].filter((k2) => s.stages[k2]?.reached).map((k2) => `${k2} ${s.stages[k2]!.carried.distinctErrors}`).join(" -> ");
   console.log(`\nerrors (same patients, carried forward): ${flow}`);
   console.log(`loaded ${s.loaded}, failed ${s.failed} of ${s.planned} planned, ${s.seconds}s, cost $${(s.usage.costUsd ?? 0).toFixed(2)}`);
   console.log(`run dir: ${dir}`);

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { ROOT } from "./config.ts";
 import { loadPalette } from "./palette.ts";
-import type { Json, PaletteEntry, ScenarioConfig } from "./types.ts";
+import type { Bundle, Json, PaletteEntry, ScenarioConfig, ValidationIssue } from "./types.ts";
 
 export type Sketch = { id: string; given: string; family: string } & Record<string, Json>;
 
@@ -55,6 +55,25 @@ export function sketchPalette(scenario: Scenario, sketch: Sketch): PaletteEntry[
     for (const l of sketch.labs ?? []) keys.add(l.key);
   }
   return scenario.palette.filter((p) => keys.has(p.key));
+}
+
+/** An empty or shrunken Bundle is valid FHIR, so the validator alone would pass it: every planned resource must be there. */
+export function checkCompleteness(scenario: Scenario, sketch: Sketch, bundle: Bundle): ValidationIssue[] {
+  const want: Record<string, number> = { Patient: 1 };
+  if (scenario.config.sketchSchema === "diabetes") {
+    want.Condition = (sketch.conditions ?? []).length;
+    want.Observation = (sketch.labs ?? []).length;
+  }
+  const entries = Array.isArray(bundle?.entry) ? bundle.entry : [];
+  return Object.entries(want).flatMap(([type, n]) => {
+    const got = entries.filter((e) => e?.resource?.resourceType === type).length;
+    return got === n ? [] : [{
+      severity: "error" as const,
+      messageId: "LOCAL_incomplete",
+      message: `The sketch needs exactly ${n} ${type} resource(s), but the Bundle has ${got}`,
+      expression: `Bundle.entry.resource.ofType(${type})`,
+    }];
+  });
 }
 
 /** Palette references in the sketch that the palette doesn't have. */

@@ -22,6 +22,10 @@ export interface ValidationIssue {
   entryIndex?: number;
 }
 
+/** How the first draft is written. "guided": IG guide + verified codes in the prompt. "memory": only the profile URLs, so
+ *  the draft shows what the LLM knows by itself; repairs always get the guide. */
+export type GeneratorMode = "guided" | "memory";
+
 /** "raw" = the generator's untouched output; 0 = after normalizing; 1..maxRepairs = after each repair. */
 export type Stage = "raw" | number;
 
@@ -71,7 +75,7 @@ export interface LlmBackend {
 export interface LoadedRef { resourceType: string; id: string }
 
 export type RunEventBody =
-  | { type: "run_started"; scenario: string; title: string; n: number; backend: string; models: Record<LlmRole, string> }
+  | { type: "run_started"; scenario: string; title: string; mode: GeneratorMode; n: number; backend: string; models: Record<LlmRole, string> }
   /** Sent once per planner chunk; patients accumulate. */
   | { type: "plan_ready"; patients: { id: string; name: string }[] }
   | { type: "raw"; patientId: string; errors: number; distinctErrors: number; warnings: number }

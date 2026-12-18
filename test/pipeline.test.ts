@@ -159,3 +159,14 @@ describe("pipeline", () => {
     expect(r.summary.planned).toBe(4);
   });
 });
+
+test("runs started in the same second get separate run dirs", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const runsDir = mkdtempSync(join(tmpdir(), "fbv-"));
+  const a = startRun({ scenario: "diabetes", n: 1, deps: makeDeps(), runsDir });
+  const b = startRun({ scenario: "diabetes", n: 1, deps: makeDeps(), runsDir });
+  expect(a.dir).not.toBe(b.dir);
+  await Promise.all([a.done, b.done]);
+});

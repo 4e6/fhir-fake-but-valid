@@ -17,17 +17,17 @@ async function readSse(res: Response): Promise<any[]> {
 }
 
 beforeAll(() => {
-  server = createServer({ port: 0, runsDir, deps: makeDeps({ rawErrs: () => 1, delay: 40 }), health: async () => ({ validator: true, aidbox: false }) });
+  server = createServer({ port: 0, runsDir, deps: makeDeps({ rawErrs: () => 1, delay: 40 }), connections: async () => [{ id: "aidbox", name: "Aidbox", purpose: "", address: "", state: "down", detail: "Not running", ms: 1 }] });
   base = `http://127.0.0.1:${server.port}`;
 });
 afterAll(() => { server.stop(true); rmSync(runsDir, { recursive: true, force: true }); });
 
 describe("server", () => {
-  test("serves the page, scenarios and health", async () => {
+  test("serves the page, scenarios and connections", async () => {
     const html = await (await fetch(base + "/")).text();
     expect(html).toContain("Fake patients, valid data.");
     expect(await (await fetch(base + "/api/scenarios")).json()).toEqual([{ name: "diabetes", title: "Diabetes" }, { name: "chile", title: "Chile" }]);
-    expect(await (await fetch(base + "/api/health")).json()).toEqual({ validator: true, aidbox: false });
+    expect(await (await fetch(base + "/api/connections")).json()).toMatchObject([{ id: "aidbox", state: "down" }]);
   });
 
   test("validates input and rejects foreign origins", async () => {
@@ -35,7 +35,7 @@ describe("server", () => {
     expect((await post({ scenario: "diabetes", n: 201 })).status).toBe(400);
     expect((await post({ scenario: "nope", n: 1 })).status).toBe(400);
     expect((await post({ scenario: "diabetes", n: 1 }, { origin: "http://evil.example" })).status).toBe(403);
-    const r = await fetch(base + "/api/health", { headers: { host: "evil.example" } }).catch(() => null);
+    const r = await fetch(base + "/api/connections", { headers: { host: "evil.example" } }).catch(() => null);
     if (r) expect(r.status).toBe(403);
   });
 

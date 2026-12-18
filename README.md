@@ -13,6 +13,8 @@ bun run validator                        # HL7 validator on :8099 with US Core +
 bun run start                            # web page on http://localhost:3000
 ```
 
+The strip at the top of the page shows the four things a run needs (Claude, the validator, the terminology server, Aidbox) and whether each one works; open it for details and fixes.
+
 Or from the terminal:
 
 ```sh

@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { claudeFinding, lastClaudeCall, missingProfiles } from "../src/connections.ts";
+
+test("missingProfiles finds the profiles the validator doesn't have", () => {
+  const issue = (id: string, text: string) => ({ severity: "warning", details: { text }, extension: [{ url: "x/operationoutcome-message-id", valueCode: id }] });
+  const oo = { issue: [issue("VALIDATION_VAL_PROFILE_UNKNOWN_ERROR", "Profile reference 'http://b' has not been checked"), issue("other", "'http://a' is fine")] };
+  expect(missingProfiles(["http://a", "http://b"], oo)).toEqual(["http://b"]);
+});
+
+test("Claude: logged out is down, a recent failed call is a warning, an old one isn't", () => {
+  const now = 10 * 3600_000;
+  expect(claudeFinding({ loggedIn: false }, undefined).state).toBe("down");
+  const limited = claudeFinding({ loggedIn: true, subscriptionType: "pro", email: "a@b.c" }, { at: now - 120_000, error: "You've hit your 5-hour limit" }, now);
+  expect(limited.state).toBe("warn");
+  expect(limited.detail).toContain("2 min ago, failed: You've hit your 5-hour limit");
+  expect(limited.detail).not.toContain("a@b.c");
+  expect(claudeFinding({ loggedIn: true }, { at: now - 6 * 3600_000, error: "x" }, now).state).toBe("ok");
+});
+
+test("lastClaudeCall reads the newest run and skips calls that never reached Claude", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fbv-"));
+  const add = (run: string, lines: object[], at: number) => {
+    mkdirSync(join(dir, run));
+    writeFileSync(join(dir, run, "usage.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    utimesSync(join(dir, run, "usage.jsonl"), at, at);
+  };
+  expect(lastClaudeCall(dir)).toBeUndefined();
+  add("b", [{ error: "claude exited with code 1:  limit" }, { error: "run aborted" }], 2000);
+  add("c", [{ output: 5 }], 1000);
+  expect(lastClaudeCall(dir)).toEqual({ at: 2000_000, error: "limit" });
+});

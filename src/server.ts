@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { config, ROOT } from "./config.ts";
 import { isSafeRunId, isTerminal, readEvents, type RunLog } from "./events.ts";
 import { GENERATOR_MODES, maxPatients } from "./types.ts";
+import { checkConnections, type Connection } from "./connections.ts";
 import { defaultDeps, startRun, type Deps } from "./pipeline.ts";
 import type { RunEvent } from "./types.ts";
 
@@ -11,18 +12,11 @@ export interface ServerOpts {
   deps?: Deps;
   runsDir?: string;
   /** Tests only. */
-  health?: () => Promise<{ validator: boolean; aidbox: boolean }>;
+  connections?: () => Promise<Connection[]>;
 }
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-
-async function reachable(url: string): Promise<boolean> {
-  try {
-    await fetch(url, { signal: AbortSignal.timeout(2000) }); // any HTTP answer means it is up
-    return true;
-  } catch { return false; }
-}
 
 export function createServer(opts: ServerOpts = {}) {
   const runsDir = opts.runsDir ?? config.runsDir;
@@ -32,10 +26,13 @@ export function createServer(opts: ServerOpts = {}) {
   const enc = new TextEncoder();
 
   const getDeps = async () => opts.deps ?? (await defaultDeps());
-  const health = opts.health ?? (async () => {
-    const [validator, aidbox] = await Promise.all([reachable(config.validatorUrl), reachable(`${config.aidboxUrl}/health`)]);
-    return { validator, aidbox };
-  });
+  // Checks are shared between open pages and repeated at most every 10 s.
+  const check = opts.connections ?? (() => checkConnections(runsDir));
+  let checked: { at: number; result: Promise<Connection[]> } | undefined;
+  const connections = () => {
+    if (!checked || Date.now() - checked.at > 10_000) checked = { at: Date.now(), result: check() };
+    return checked.result;
+  };
 
   function sameOrigin(req: Request, server: { port?: number }): boolean {
     const origin = req.headers.get("origin");
@@ -101,7 +98,7 @@ export function createServer(opts: ServerOpts = {}) {
       if (req.method === "GET" && (path === "/" || path === "/index.html")) {
         return new Response(Bun.file(join(ROOT, "public", "index.html")), { headers: { "content-type": "text/html; charset=utf-8" } });
       }
-      if (req.method === "GET" && path === "/api/health") return json(await health());
+      if (req.method === "GET" && path === "/api/connections") return json(await connections());
       if (req.method === "GET" && path === "/api/scenarios") {
         try { return json(await (await getDeps()).listScenarios()); }
         catch (e) { return json({ error: String(e) }, 500); }

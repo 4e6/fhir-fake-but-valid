@@ -28,7 +28,7 @@ const down = (e: unknown) =>
     `Aidbox at ${config.aidboxUrl} is unreachable (${(e as Error).message}). Start it with: cd aidbox && docker compose up -d`,
   );
 
-async function call(method: string, path: string, body?: Json): Promise<Response> {
+async function call(method: string, path: string, body?: Json, timeoutMs = config.serviceTimeoutMs): Promise<Response> {
   const headers: Record<string, string> = { Authorization: auth(), Accept: "application/fhir+json" };
   if (body !== undefined) headers["Content-Type"] = "application/fhir+json";
   try {
@@ -36,7 +36,7 @@ async function call(method: string, path: string, body?: Json): Promise<Response
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(config.serviceTimeoutMs),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw down(e);
@@ -52,6 +52,15 @@ export async function checkAidbox(): Promise<void> {
   }
   if (!res.ok) throw new AidboxUnavailableError(`Aidbox health check returned HTTP ${res.status}`);
   auth();
+}
+
+/** Patients in Aidbox that this tool made. Also proves that the credentials work. */
+export async function countGenerated(timeoutMs: number): Promise<number> {
+  const res = await call("GET", `/fhir/Patient?_source=${encodeURIComponent(config.sourceTag)}&_summary=count`, undefined, timeoutMs);
+  if (res.status === 401 || res.status === 403) throw new Error("Running, but it refused the root client's secret");
+  const body: Json = await res.json().catch(() => ({}));
+  if (!res.ok || typeof body.total !== "number") throw new Error(`Running, but a search failed (HTTP ${res.status})`);
+  return body.total;
 }
 
 const describe = (oo: Json, status: number) =>

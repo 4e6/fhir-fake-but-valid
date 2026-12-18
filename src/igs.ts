@@ -1,7 +1,7 @@
 // The user's own IGs: load one from the FHIR registry or a file, or have Claude write one from a description.
 // Each lives in igs/<id>/: ig.json (status and what the page shows), package/ (the IG), and, once patients can be planned
 // for it, the scenario files. One job runs at a time, and never during a run, because the validator is shared.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { putCanonical } from "./aidbox.ts";
@@ -10,7 +10,7 @@ import { template } from "./generator.ts";
 import { closure, Ig, localCodes, Package, summarize, type ProfileSummary } from "./igPackage.ts";
 import { completeJson, selectBackend } from "./llm/index.ts";
 import { buildScenario } from "./recipe.ts";
-import type { Json, LlmBackend, ScenarioConfig, ValidationIssue } from "./types.ts";
+import type { Json, LlmBackend, PaletteEntry, ScenarioConfig, ValidationIssue } from "./types.ts";
 import { isError, loadIg, snapshot, validateResource } from "./validator.ts";
 
 export interface IgRecord {
@@ -264,6 +264,8 @@ async function prepare(r: IgRecord, deps: IgDeps) {
   r.step = "Claude is working out what each patient needs (about a minute)"; save(r);
   const s = await buildScenario(await logged(r.id, await deps.backend()), ig, { name: r.id, title: r.title, source, profiles: r.chosen, population: r.population });
 
+  await useValidatorsNames(s.palette, deps);
+
   r.step = "Uploading the profiles to Aidbox"; save(r);
   const uploads = aidboxIds(closure(ig, r.chosen), r.origin === "created");
   writeFileSync(join(dir, "aidbox.json"), JSON.stringify(uploads));
@@ -275,12 +277,30 @@ async function prepare(r: IgRecord, deps: IgDeps) {
 }
 
 /**
+ * The terminology server's name for a code isn't always one the validator accepts (vaccine codes, for example), and the
+ * validator decides. So it's asked about the whole palette at once, and its wording wins.
+ */
+export async function useValidatorsNames(palette: PaletteEntry[], deps: Pick<IgDeps, "validateResource">) {
+  const entry = palette.map(({ system, code, display }) => ({ fullUrl: `urn:uuid:${randomUUID()}`, resource: { resourceType: "Basic", code: { coding: [{ system, code, display }] } } }));
+  for (const i of (await deps.validateResource({ resourceType: "Bundle", type: "collection", entry })).filter(isError)) {
+    const name = acceptedName(i.message), p = i.entryIndex === undefined ? undefined : palette[i.entryIndex];
+    if (name && p) p.display = name;
+  }
+}
+
+/** The first name in a message like: Invalid display 'x' for 'system#code'. Valid displays for 'en': 'y' (en) */
+export function acceptedName(message: string): string | undefined {
+  const rest = /Valid display(.*)$/s.exec(message)?.[1]?.replace(/ for '[a-z-]+'/i, "");
+  return rest && /'(.+?)'(?= \(|,| or |\.|$)/.exec(rest)?.[1];
+}
+
+/**
  * Aidbox finds no codes when a CodeSystem and a ValueSet share an id, which many IGs do, so the ValueSet gets another one.
  * Ids of a created IG are short words, so all of them get a prefix that keeps clear of what's already in that Aidbox.
  */
 export function aidboxIds(resources: Json[], created: boolean): Json[] {
   const systems = new Set(resources.filter((x) => x.resourceType === "CodeSystem").map((x) => x.id));
-  return resources.map((x) => {
+  return resources.map(({ extension: _, ...x }: Json) => { // its extensions are about the document (owner, maturity); Aidbox refuses some
     const id = x.resourceType === "ValueSet" && systems.has(x.id) ? `${x.id.slice(0, 61)}-vs` : x.id;
     return { ...x, id: created ? `fbv-${createHash("sha1").update(x.url).digest("hex").slice(0, 8)}-${x.id}`.slice(0, 64) : id };
   });

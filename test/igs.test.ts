@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { config } from "../src/config.ts";
 import { closure, Ig, keyElements, localCodes, Package, summarize } from "../src/igPackage.ts";
-import { aidboxIds, BadRequest, checkManifest, draftProblems, fillBase, parsePackageId, prepareIg, readIg, startCreate, startLoad, startPrepare, startUpload, type IgDeps } from "../src/igs.ts";
+import { acceptedName, aidboxIds, BadRequest, checkManifest, draftProblems, fillBase, parsePackageId, prepareIg, readIg, startCreate, startLoad, startPrepare, startUpload, type IgDeps } from "../src/igs.ts";
 import { recipeProblems, type RecipeAnswer } from "../src/recipe.ts";
 import { checkCompleteness, listScenarios, loadScenario, sketchPalette } from "../src/scenarios.ts";
 import type { Json } from "../src/types.ts";
@@ -192,4 +192,10 @@ test("completeness counts by profile, so an untagged or missing resource can't p
   expect(check(patient, obs("hr"), obs("hr"))).toHaveLength(2);
   expect(check(patient, obs("hr"), obs("bp"), obs())).toHaveLength(1);
   expect(check()).toHaveLength(3);
+});
+
+test("takes the name the validator accepts", () => {
+  expect(acceptedName("Invalid display 'MMR' for 'http://hl7.org/fhir/sid/cvx#03'. Valid displays for 'en': 'measles, mumps and rubella virus vaccine' (en)")).toBe("measles, mumps and rubella virus vaccine");
+  expect(acceptedName("Wrong Display Name 'x' for http://loinc.org#1. Valid display is one of 2 choices: 'Bob's test' (en) or 'B' (en)")).toBe("Bob's test");
+  expect(acceptedName("Unknown code 'x'")).toBeUndefined();
 });

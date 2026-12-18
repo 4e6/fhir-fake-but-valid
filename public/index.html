@@ -514,6 +514,7 @@ $("run").onclick = async () => {
   const body = await res.json().catch(() => ({}));
   if (res.status === 409 && body.runId) { banner("A run is already active; showing it.", "info"); return attach(body.runId, true); }
   if (!res.ok) return banner(body.error || "Could not start the run.", "");
+  $("igPanel").open = false; // make room for the results
   attach(body.runId, true);
 };
 $("past").onchange = (ev) => { banner(""); if (ev.target.value) attach(ev.target.value); };

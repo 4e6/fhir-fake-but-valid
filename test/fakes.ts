@@ -19,6 +19,10 @@ export interface FakeOpts {
   loadOk?: (id: string) => boolean;
   delay?: number;
   planDelay?: number;
+  /** instant mode: a saved pair, problems the patient module has on each check (default none), and where saves go */
+  saved?: { population: string; builder: string };
+  popProblems?: (check: number) => string[];
+  saves?: { population: string; builder: string }[];
   calls?: { concurrent: number; max: number; loaded: string[]; log: string[] };
 }
 
@@ -36,6 +40,7 @@ export function makeDeps(o: FakeOpts = {}): Deps {
   };
   let seq = 0;
   const attempts = new Map<string, number>();
+  let checks = 0;
   return {
     selectBackend: async () => backend,
     loadScenario: async (name: string) => ({ config: { name, title: "Fake " + name, aidboxPreload: [], profiles: {} }, text: "", systemPrompt: "", palette: [], sketchSchema: null }) as any,
@@ -62,6 +67,16 @@ export function makeDeps(o: FakeOpts = {}): Deps {
       const k = Number(code.slice(1));
       return Object.fromEntries(sketches.map((s) => [s.id, { bundle: bundleWith(k ? (o.repairErrs ?? (() => 0))(s.id, k) : (o.rawErrs ?? (() => 3))(s.id), { pid: s.id, k }) }]));
     },
+    async writePopulation(b: any) { await b.complete({ role: "generator", system: "", user: "", maxTokens: 1 }); calls.log.push("writePopulation"); return "pop0"; },
+    async checkPopulation() { const k = checks++; return o.popProblems?.(k) ?? []; },
+    async repairPopulation(b: any, _s: any, code: string) { await b.complete({ role: "repairer", system: "", user: "", maxTokens: 1 }); calls.log.push("repairPopulation"); return "pop" + (Number(code.slice(3)) + 1); },
+    async runPopulation(_code: string, _s: any, n: number, seed: number) {
+      calls.log.push(`runPopulation ${n} ${seed}`);
+      const sketches = Array.from({ length: n }, (_, i) => ({ id: "p" + String(i + 1).padStart(2, "0"), given: "Ann" + i, family: "Doe" + seed % 1000 }));
+      return { sketches: sketches as any, facts: [{ label: "Kidney disease", target: 0.3, actual: 0.3 }] };
+    },
+    async loadGenerator() { return o.saved ? { ...o.saved, key: "k", savedAt: "" } : undefined; },
+    async saveGenerator(_s: any, g: any) { o.saves?.push(g); },
     async generateBundle(b: any, _s: any, sk: any) {
       await b.complete({ role: "generator", system: "", user: "", maxTokens: 1 });
       if (o.generateThrows?.(sk.id)) throw new Error("LLM exploded");

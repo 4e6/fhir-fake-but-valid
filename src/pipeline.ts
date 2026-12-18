@@ -5,7 +5,10 @@ import { RunLog } from "./events.ts";
 import type {
   Bundle, GeneratorMode, IssueCounts, Json, LlmBackend, LlmRequest, LlmResponse, LoadedRef, ScenarioConfig, Usage, ValidationIssue,
 } from "./types.ts";
+import { isCohortMode } from "./types.ts";
 import type { Scenario, Sketch } from "./scenarios.ts";
+import type { Fact } from "./population.ts";
+import type { SavedGenerator } from "./generatorCache.ts";
 import type { BuilderFailure, BuildResult } from "./builder.ts";
 
 /** Everything the pipeline needs from other modules; tests pass fakes. */
@@ -18,6 +21,13 @@ export interface Deps {
   writeBuilder(backend: LlmBackend, scenario: Scenario): Promise<string>;
   repairBuilder(backend: LlmBackend, scenario: Scenario, code: string, failures: BuilderFailure[], total: number): Promise<string>;
   runBuilder(code: string, palette: Scenario["palette"], sketches: Sketch[]): Promise<Record<string, BuildResult>>;
+  /** Instant mode: the module that invents patients, its check (problems, empty when fine), its repair, a cohort from it, and the saved pair. */
+  writePopulation(backend: LlmBackend, scenario: Scenario): Promise<string>;
+  checkPopulation(code: string, scenario: Scenario): Promise<string[]>;
+  repairPopulation(backend: LlmBackend, scenario: Scenario, code: string, problems: string[]): Promise<string>;
+  runPopulation(code: string, scenario: Scenario, n: number, seed: number): Promise<{ sketches: Sketch[]; facts: Fact[] }>;
+  loadGenerator(scenario: Scenario): Promise<SavedGenerator | undefined>;
+  saveGenerator(scenario: Scenario, g: { population: string; builder: string }): Promise<void>;
   generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode): Promise<Bundle>;
   repairBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, bundle: Bundle, issues: ValidationIssue[]): Promise<Bundle>;
   normalize(bundle: Bundle, scenario: ScenarioConfig): { bundle: Bundle; fixes: string[] };
@@ -38,14 +48,17 @@ export interface Deps {
 let realDeps: Deps | undefined;
 export async function defaultDeps(): Promise<Deps> {
   if (realDeps) return realDeps;
-  const [sc, llm, pl, ge, re, no, va, ai, bu, ig] = await Promise.all([
+  const [sc, llm, pl, ge, re, no, va, ai, bu, ig, po, gc] = await Promise.all([
     import("./scenarios.ts"), import("./llm/index.ts"), import("./planner.ts"), import("./generator.ts"),
     import("./repairer.ts"), import("./normalize.ts"), import("./validator.ts"), import("./aidbox.ts"), import("./builder.ts"), import("./igs.ts"),
+    import("./population.ts"), import("./generatorCache.ts"),
   ]);
   realDeps = {
     selectBackend: () => llm.selectBackend(),
     loadScenario: sc.loadScenario, listScenarios: sc.listScenarios, checkCompleteness: sc.checkCompleteness,
     planPatientsParallel: pl.planPatientsParallel, writeBuilder: bu.writeBuilder, repairBuilder: bu.repairBuilder, runBuilder: bu.runBuilder,
+    writePopulation: po.writePopulation, checkPopulation: po.checkPopulation, repairPopulation: po.repairPopulation, runPopulation: po.runPopulation,
+    loadGenerator: (sc) => gc.loadGenerator(sc), saveGenerator: (sc, g) => gc.saveGenerator(sc, g),
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
@@ -82,6 +95,8 @@ export interface StageCount { errors: number; distinctErrors: number }
 export interface Summary {
   scenario: string; mode: GeneratorMode; n: number; backend: string; models: Record<string, string>;
   finished: boolean; status: "running" | "done" | "failed"; failReason?: string;
+  /** Instant mode: the seed the cohort was drawn from. */
+  seed?: number;
   planned: number; loaded: number; failed: number; seconds: number; usage: Usage;
   /** Per stage: patients that reached it and their own counts; `carried` adds each finished patient's last count to stages it never reached, so stages are comparable over the same patients. */
   stages: Record<string, { reached: number; errors: number; distinctErrors: number;
@@ -135,6 +150,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
   let loaded = 0, failed = 0;
   let aborted = false;
   let failReason: string | undefined;
+  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!; // instant mode: a new cohort every run
   let backendName = "?";
   let models: Record<string, string> = { ...config.models };
 
@@ -159,7 +175,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     return {
       scenario: opts.scenario, mode, n: opts.n, backend: backendName, models,
       finished: done, status: !done ? "running" : failReason ? "failed" : "done", ...(failReason ? { failReason } : {}),
-      planned: sketches.length, loaded, failed, seconds: seconds(), usage: { ...totalUsage }, stages, latest, repairsUsed,
+      ...(mode === "instant" ? { seed } : {}), planned: sketches.length, loaded, failed, seconds: seconds(), usage: { ...totalUsage }, stages, latest, repairsUsed,
     };
   }
   const saveSummary = (done: boolean) => { const s = summary(done); write("summary.json", s); return s; };
@@ -191,7 +207,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     }
 
     // LLM calls go through the semaphore and the usage log.
-    const sem = new Semaphore(opts.k ?? (mode === "code" ? config.codeModeConcurrency : config.concurrency[backend0.name]) ?? 3);
+    const sem = new Semaphore(opts.k ?? (isCohortMode(mode) ? config.codeModeConcurrency : config.concurrency[backend0.name]) ?? 3);
     const backend: LlmBackend = {
       name: backend0.name,
       async complete(req: LlmRequest): Promise<LlmResponse> {
@@ -214,6 +230,9 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     };
 
     const check = () => { if (aborted) throw new Aborted("run aborted"); };
+
+    const services = new Semaphore(config.serviceConcurrency);
+    const limited = async (f: () => Promise<void>) => { await services.acquire(); try { await f(); } finally { services.release(); } };
 
     const validate = async (sketch: Sketch, b: Bundle) =>
       [...(await deps.validateBundle(b)), ...deps.checkCompleteness(scenario, sketch, b)];
@@ -264,19 +283,21 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       finishPatient(pid, rounds, "loaded", { link: res.patientLink });
     }
 
-    /** Code mode: one LLM-written function builds every patient, and a repair fixes the function, so all patients move together. */
-    async function processCohort(sketches: Sketch[], firstCode: Promise<string>) {
-      const services = new Semaphore(config.serviceConcurrency);
-      const limited = async (f: () => Promise<void>) => { await services.acquire(); try { await f(); } finally { services.release(); } };
+    let cohortCode: string | undefined; // the builder as it ended up, after any repairs
+    let cohortRepaired = false;
+
+    /** Cohort modes: one LLM-written function builds every patient, and a repair fixes the function, so all patients move together. */
+    async function processCohort(sketches: Sketch[], firstCode: Promise<string>, reused = false) {
       let code: string;
       try { code = await firstCode; }
       catch { return; } // already reported where firstCode was started
+      cohortCode = code;
       const lastIssues = new Map<string, ValidationIssue[]>();
       let todo = sketches;
       let repairError = "";
       for (let k = 0; todo.length && !aborted; k++) {
         writeFileSync(join(dir, `builder.v${k}.mjs`), code);
-        log.emit({ type: "builder", round: k, status: "ready" });
+        log.emit({ type: "builder", round: k, status: "ready", ...(reused && k === 0 ? { reused: true as const } : {}) });
         const built = await deps.runBuilder(code, scenario.palette, todo);
         await Promise.all(todo.map((sketch) => limited(async () => {
           const pid = sketch.id;
@@ -316,6 +337,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
           log.emit({ type: "builder", round: k + 1, status: "repairing" });
           try {
             code = await deps.repairBuilder(backend, scenario, code, todo.map((sketch) => ({ sketch, issues: lastIssues.get(sketch.id)! })), sketches.length);
+            cohortCode = code; cohortRepaired = true;
             continue;
           } catch (e) {
             if (e instanceof Aborted) return;
@@ -391,6 +413,86 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       }
     }
 
+    /** Instant mode: draws the cohort with Claude's patient module, saved or written now, and hands back the builder function's promise. */
+    let population = "";
+    let fresh = false; // written in this run, not saved yet
+    async function instantCohort(): Promise<{ builder: Promise<string> } | undefined> {
+      const saved = await deps.loadGenerator(scenario);
+      let builderCode: Promise<string>;
+      if (saved) {
+        population = saved.population;
+        builderCode = Promise.resolve(saved.builder);
+      } else {
+        fresh = true;
+        log.emit({ type: "builder", round: 0, status: "writing" });
+        builderCode = deps.writeBuilder(backend, scenario);
+        builderCode.catch((e) => {
+          if (e instanceof Aborted) return;
+          log.emit({ type: "builder", round: 0, status: "failed", reason: msg(e) });
+          fail(`Writing the generator failed: ${msg(e)}`);
+        });
+        try {
+          population = await deps.writePopulation(backend, scenario);
+          // Claude gets two fixes at most; a module that still has problems is not used.
+          for (let fix = 0; ; fix++) {
+            check();
+            const problems = await deps.checkPopulation(population, scenario);
+            if (!problems.length) break;
+            if (fix === 2) throw new Error(`still has problems after 2 fixes: ${problems.slice(0, 3).join("; ")}`);
+            population = await deps.repairPopulation(backend, scenario, population, problems);
+          }
+        } catch (e) {
+          if (e instanceof Aborted) return undefined;
+          fail(`Writing the patient generator failed: ${msg(e)}`);
+          return undefined;
+        }
+      }
+      check();
+      writeFileSync(join(dir, "population.mjs"), population);
+      try {
+        const drawn = await deps.runPopulation(population, scenario, opts.n, seed);
+        sketches.push(...drawn.sketches);
+        write("plan.json", sketches);
+        log.emit({ type: "facts", facts: drawn.facts, reused: !fresh });
+        log.emit({ type: "plan_ready", patients: sketches.map((s) => ({ id: s.id, name: nameOf(s) })) });
+      } catch (e) {
+        fail(`Making the patients failed: ${msg(e)}`);
+        return undefined;
+      }
+      return { builder: builderCode }; // boxed: an async function would otherwise wait for the builder to be written
+    }
+
+    /**
+     * The builder has only been run on this run's patients, and a repair only on the ones that were failing. Before the
+     * pair is kept it must build 50 fresh patients without a single error (one repair allowed), so a later run isn't a surprise.
+     */
+    async function saveIfSound(code: string, reused: boolean) {
+      if (aborted || failReason || !cohortCode || (reused && !cohortRepaired)) return;
+      const sound = async (code: string): Promise<BuilderFailure[]> => {
+        const sample = (await deps.runPopulation(population, scenario, 50, (seed ^ 0x9e3779b9) >>> 0)).sketches;
+        const built = await deps.runBuilder(code, scenario.palette, sample);
+        const failures: BuilderFailure[] = [];
+        await Promise.all(sample.map((sketch) => limited(async () => {
+          const r = built[sketch.id]!;
+          const issues = "error" in r ? [{ severity: "error" as const, message: r.error, expression: "build()", messageId: "LOCAL_builder" }]
+            : await validate(sketch, deps.normalize(r.bundle, scenario.config).bundle);
+          if (issues.some(deps.isError)) failures.push({ sketch, issues: issues.filter(deps.isError) });
+        })));
+        return failures;
+      };
+      try {
+        let failures = await sound(code);
+        if (failures.length) {
+          code = await deps.repairBuilder(backend, scenario, code, failures, 50);
+          failures = await sound(code);
+        }
+        if (failures.length) return void log.emit({ type: "note", text: `The generator wasn't saved: it still had errors on ${failures.length} of 50 new patients, so the next run will write it again.` });
+        await deps.saveGenerator(scenario, { population, builder: code });
+      } catch (e) {
+        log.emit({ type: "note", text: `The generator wasn't saved: ${msg(e)}` });
+      }
+    }
+
     // Plan, starting each chunk's patients as soon as it arrives.
     const running: Promise<void>[] = [];
     // The function depends only on the sketch schema, so it's written while the patients are planned.
@@ -407,19 +509,24 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     }
     const plan = (b: LlmBackend, s: Scenario, n: number) => (mode === "code" ? deps.planPatientsParallel(b, s, n) : deps.planPatients(b, s, n));
     let planError: string | undefined;
-    try {
-      for await (const chunk of plan(backend, scenario, opts.n)) {
-        if (aborted) break;
-        sketches.push(...chunk);
-        write("plan.json", sketches);
-        log.emit({ type: "plan_ready", patients: chunk.map((s) => ({ id: s.id, name: nameOf(s) })) });
-        if (!firstCode) for (const s of chunk) running.push(processPatient(s));
+    if (mode === "instant") {
+      firstCode = (await instantCohort())?.builder;
+    } else {
+      try {
+        for await (const chunk of plan(backend, scenario, opts.n)) {
+          if (aborted) break;
+          sketches.push(...chunk);
+          write("plan.json", sketches);
+          log.emit({ type: "plan_ready", patients: chunk.map((s) => ({ id: s.id, name: nameOf(s) })) });
+          if (!firstCode) for (const s of chunk) running.push(processPatient(s));
+        }
+      } catch (e) {
+        if (!(e instanceof Aborted)) planError = msg(e); // patients already planned still finish
       }
-    } catch (e) {
-      if (!(e instanceof Aborted)) planError = msg(e); // patients already planned still finish
     }
-    if (firstCode && sketches.length) running.push(processCohort(sketches.sort((a, b) => a.id.localeCompare(b.id)), firstCode));
+    if (firstCode && sketches.length) running.push(processCohort(sketches.sort((a, b) => a.id.localeCompare(b.id)), firstCode, mode === "instant" && !fresh));
     await Promise.all(running);
+    if (mode === "instant" && cohortCode) await saveIfSound(cohortCode, !fresh);
     if (planError) fail(`Planning failed after ${sketches.length} of ${opts.n} patients: ${planError}`);
     if (!failReason && sketches.length === 0) fail("The planner returned no patients");
     models = { ...config.models };

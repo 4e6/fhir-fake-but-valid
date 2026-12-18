@@ -40,6 +40,8 @@
   input[type=file] { font-size:15px; border:0; padding:0; }
   #igCard { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); }
   #igCard .err { color:var(--bad); font-weight:600; overflow-wrap:anywhere; }
+  .igPrompt { margin:8px 0 12px; padding:8px 14px; border-left:4px solid var(--accent); background:#fff; font-size:17px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:170px; overflow:auto; }
+  .igPrompt b { display:block; font-size:15px; color:var(--mute); font-weight:600; }
   #igProfiles { max-height:380px; overflow:auto; margin:10px 0; border:1px solid var(--line); border-radius:6px; }
   .igProfile { display:grid; grid-template-columns:28px 1fr; gap:2px 8px; padding:9px 12px; border-bottom:1px solid var(--line); cursor:pointer; font-size:17px; }
   .igProfile:last-child { border-bottom:0; }
@@ -124,6 +126,7 @@
     <button id="run">Run</button>
     <select id="past" aria-label="Past runs"><option value="">Open a past run...</option></select>
   </div>
+  <div id="scenarioPrompt" hidden></div>
   <div id="banner" role="alert"></div>
   <div id="status"></div>
   <div id="gen" class="mute" hidden><span id="genText"></span> <a id="genLink" target="_blank" rel="noopener" hidden>View the code</a></div>
@@ -413,8 +416,22 @@ async function refreshScenarios(select) {
     const sc = await (await fetch("/api/scenarios")).json(), box = $("scenario"), keep = select || box.value;
     box.replaceChildren(...sc.map((s) => { const o = el("option", "", s.title); o.value = s.name; return o; }));
     if (sc.some((s) => s.name === keep)) box.value = keep;
+    renderPrompt();
   } catch { /* the connections strip shows it */ }
 }
+
+/** The description an IG was created from; null for loaded ones. */
+function promptBox(g) {
+  if (!g || !g.description) return null;
+  const d = el("div", "igPrompt"); d.append(el("b", "", "Created from this prompt"), g.description);
+  return d;
+}
+function renderPrompt() {
+  const d = promptBox(igs.find((g) => g.id === $("scenario").value));
+  $("scenarioPrompt").replaceChildren(...(d ? [d] : []));
+  $("scenarioPrompt").hidden = !d;
+}
+$("scenario").onchange = renderPrompt;
 
 /** One look at the jobs; keeps looking every second while one is working. */
 async function refreshIgs(open) {
@@ -431,7 +448,7 @@ async function refreshIgs(open) {
       await refreshScenarios(g.id); $("mode").value = "code";
     }
     for (const id of ["igLoad", "igCreate", "igFile"]) $(id).disabled = !!igJob;
-    renderIg(g);
+    renderIg(g); renderPrompt();
   }
   clearTimeout(igTimer);
   if (igJob) igTimer = setTimeout(refreshIgs, 1000); else igSince = 0;
@@ -453,7 +470,8 @@ function renderIg(g) {
   const key = g.id + g.status + (g.error || "") + g.chosen.length; // don't rebuild a form somebody is filling in
   if (igShown === key) return;
   igShown = key;
-  const parts = [el("h2", "", g.title)];
+  const parts = [el("h2", "", g.title)], prompt = promptBox(g);
+  if (prompt) parts.push(prompt);
   if (g.error) parts.push(el("div", "err", g.error));
   if (g.status === "ready") parts.push(el("div", "", "Ready. It's selected above the results: choose how many patients, then press Run."));
   if (g.aidboxRefused && g.aidboxRefused.length) parts.push(el("div", "err", "Aidbox refused " + g.aidboxRefused.length + " of its files, so it can't fully check these patients (the HL7 validator still does). " + g.aidboxRefused[0].resource + ": " + g.aidboxRefused[0].reason));
@@ -494,7 +512,11 @@ $("igLoad").onclick = () => igPost("/api/igs", JSON.stringify({ package: $("igPa
 $("igPackage").onkeydown = (ev) => { if (ev.key === "Enter") $("igLoad").click(); };
 $("igCreate").onclick = () => igPost("/api/igs", JSON.stringify({ description: $("igText").value }), "application/json");
 $("igFile").onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ""; if (f) igPost("/api/igs/upload?name=" + encodeURIComponent(f.name), f, "application/gzip"); };
-$("igMine").onchange = (ev) => { igOpen = ev.target.value || null; igShown = ""; renderIg(igs.find((g) => g.id === igOpen)); };
+$("igMine").onchange = (ev) => { igOpen = ev.target.value || null; igShown = "";
+  const g = igs.find((x) => x.id === igOpen);
+  if (g && g.status === "ready") { $("scenario").value = g.id; renderPrompt(); }
+  renderIg(g);
+};
 
 async function init() {
   refreshConnections(); // not awaited: a slow check must not hold up the page

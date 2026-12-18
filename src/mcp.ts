@@ -269,10 +269,11 @@ function buildServer(api: McpApi) {
     if (typeof g === "string") return bad(g);
     const no = api.busy();
     if (no) return bad(`${no.error}${no.runId ? ` (run ${no.runId})` : ""} Try again in a little while.`);
+    const deps = await api.deps();
     const warn = stale(g, await isStale(g, sc));
     const again = api.busy(); // the awaits above gave others a chance to start
     if (again) return bad(`${again.error} Try again in a little while.`);
-    const run = api.beginRun({ scenario, n, mode: "agent", generator: { name: g.name, version: g.version, population: g.population, builder: g.builder }, load, seed });
+    const run = api.beginRun({ scenario, n, mode: "agent", deps, generator: { name: g.name, version: g.version, population: g.population, builder: g.builder }, load, seed });
     await Promise.race([run.done.catch(() => {}), sleep(45_000)]);
     const text = describeRun(run.runId) ?? `Run ${run.runId} started.`;
     return ok(text + warn);

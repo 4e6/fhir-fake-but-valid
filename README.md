@@ -53,4 +53,24 @@ bun run src/cli.ts run --scenario <id> --n 5 --mode code
 - If Aidbox refuses part of an IG, the run says so: the HL7 validator still checks the patients, Aidbox only in part.
 - IG jobs and runs take turns, because they share the validator.
 
+### Drive it from your own agent (MCP)
+
+The server also speaks MCP at `http://localhost:3000/mcp` (Streamable HTTP, no sessions, no authentication: local use only). Your agent loads an IG, writes the two generator functions, runs them and analyzes the patients with its own tools. This app makes **no Claude call** in that loop (only `prepare_ig` uses the app's own Claude).
+
+```sh
+claude mcp add --transport http fake-but-valid http://localhost:3000/mcp
+```
+
+| Tool | What it does |
+|---|---|
+| `list_igs` | scenarios ready to use, their saved generators, IGs being set up |
+| `load_ig` / `get_ig` / `prepare_ig` | load an IG from the registry or a local .tgz, follow the job, choose profiles and describe the patients |
+| `get_authoring_guide` | writes `generators/<scenario>/guide.md`: description, IG guide, schema, palette, contract of both functions |
+| `get_generator` | code paths (and, on request, the code) of `default` (the app's own pair, read-only) or a saved version |
+| `save_generator` | saves a new version of a named generator (full code, or `from` + `edits`) after a check without the validator |
+| `run_generator` | 1 to 500 patients, validated, not repaired; `load=true` also writes the valid ones to Aidbox |
+| `get_run` | status, errors grouped by rule, and the files: `runs/<id>/plan.json`, `export/patients/*.json`, `export/resources.ndjson` |
+
+Limits: one run or IG job at a time (the page shares the validator, and the run shows on the page); versions are never overwritten and nothing can be deleted; the code runs in the sandbox, which only isolates on macOS; `resources.ndjson` ids are the bundles' uuids, not Aidbox's (see `loaded.json`).
+
 To build in a scenario with hand-written instructions instead, put a folder in `scenarios/` (config, population text, palette), a prompt in `prompts/` and a sketch schema in `src/scenarios.ts`, and start the validator with the IG.

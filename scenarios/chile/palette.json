@@ -1,0 +1,86 @@
+[
+  {
+    "key": "sexo-1",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSSexoBiologico",
+    "code": "1",
+    "display": "Male"
+  },
+  {
+    "key": "sexo-2",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSSexoBiologico",
+    "code": "2",
+    "display": "Female"
+  },
+  {
+    "key": "sexo-3",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSSexoBiologico",
+    "code": "3",
+    "display": "Intersex"
+  },
+  {
+    "key": "sexo-93",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSSexoBiologico",
+    "code": "93",
+    "display": "Not reported"
+  },
+  {
+    "key": "sexo-99",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSSexoBiologico",
+    "code": "99",
+    "display": "Unknown"
+  },
+  {
+    "key": "genero-1",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "1",
+    "display": "Masculino (Male)"
+  },
+  {
+    "key": "genero-2",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "2",
+    "display": "Femenina (Female)"
+  },
+  {
+    "key": "genero-4",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "4",
+    "display": "Transgénero Masculino (Trans Man)"
+  },
+  {
+    "key": "genero-5",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "5",
+    "display": "Transgénero Femenina (Trans Woman)"
+  },
+  {
+    "key": "genero-6",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "6",
+    "display": "No binarie (Non-binary)"
+  },
+  {
+    "key": "genero-7",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "7",
+    "display": "Otra (Other)"
+  },
+  {
+    "key": "genero-8",
+    "kind": "code",
+    "system": "https://interoperability.testcompany.cl/CodeSystem/CSIdentidadGenero",
+    "code": "8",
+    "display": "No Revelado (Not Disclosed)"
+  }
+]

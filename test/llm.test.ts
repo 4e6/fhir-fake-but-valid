@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCommand, failureText, parseStdout } from "../src/llm/claudeCode.ts";
+import { buildCommand, failureText, ownCredential, parseStdout } from "../src/llm/claudeCode.ts";
 import { completeJson, extractJson, RefusalError, selectBackend } from "../src/llm/index.ts";
 import type { LlmBackend, LlmRequest, LlmResponse } from "../src/types.ts";
 
@@ -79,6 +79,8 @@ describe("claude-code backend", () => {
     const own = { ...env, FBV_ANTHROPIC_API_KEY: " app-key\n", CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "r" };
     const creds = (e: Record<string, string>) => Object.fromEntries(Object.entries(e).filter(([k]) => /KEY|TOKEN$/.test(k)));
     expect(creds(buildCommand(req, files, own).env)).toEqual({ ANTHROPIC_API_KEY: "app-key" });
+    expect(buildCommand(req, files, own).env.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect([ownCredential(own), ownCredential(env), ownCredential({ ANTHROPIC_API_KEY: "k", FBV_ANTHROPIC_API_KEY: " " })]).toEqual(["api_key", "token", undefined]);
     // As left empty in the example files.
     expect(creds(buildCommand(req, files, { ...env, FBV_ANTHROPIC_API_KEY: "" }).env)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "keep" });
     expect(creds(buildCommand(req, files, { FBV_ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "" }).env)).toEqual({});

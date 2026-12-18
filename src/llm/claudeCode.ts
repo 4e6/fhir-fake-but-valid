@@ -11,6 +11,11 @@ const DROP_ENV = [API_KEY, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROP
 // CLAUDE_CODE_* marks a nested session, except these, which carry auth or the config location.
 const KEEP_CLAUDE_CODE = new Set(["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES"]);
 
+/** Which credential for this app is set in the environment; none means Claude Code's own login. */
+export function ownCredential(env: Record<string, string | undefined>): "api_key" | "token" | undefined {
+  return env[API_KEY]?.trim() ? "api_key" : env.CLAUDE_CODE_OAUTH_TOKEN?.trim() ? "token" : undefined;
+}
+
 /**
  * The environment of every `claude` process, the login check included. It carries one credential at most: the app's API key,
  * else a token from `claude setup-token`, else none, and then Claude Code uses its own login.
@@ -26,6 +31,7 @@ export function cleanEnv(base: Record<string, string | undefined>, maxTokens = c
     } else out[k] = v;
   }
   if (apiKey) out.ANTHROPIC_API_KEY = apiKey;
+  if (ownCredential(base)) delete out.ANTHROPIC_BASE_URL; // a gateway set in the shell for something else must not receive it
   out.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(maxTokens);
   return out;
 }

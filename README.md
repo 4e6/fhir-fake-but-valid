@@ -35,7 +35,7 @@ The page and MCP are on http://localhost:3000, as without containers. If `bun ru
 
 ### Claude: login, token or API key
 
-Every Claude call is a `claude -p` process. By default it uses Claude Code's own login on this computer (`claude auth login`). To use something else, copy `.env.example` to `.env` (in Docker: `docker.env.example` to `docker.env`), fill in one, and restart the app:
+Every Claude call is a `claude -p` process. By default it uses Claude Code's own login on this computer (`claude auth login`). To use something else, copy `.env.example` to `.env` (in Docker: `docker.env.example` to `docker.env`), fill in one, and restart the app (in Docker: `docker compose up -d`; `docker compose restart` doesn't read the file again):
 
 - `CLAUDE_CODE_OAUTH_TOKEN`: a token for your subscription, from `claude setup-token`.
 - `FBV_ANTHROPIC_API_KEY`: an API key from platform.claude.com. Every call is billed to it. If both are set, the key is used.

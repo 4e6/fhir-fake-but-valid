@@ -13,20 +13,22 @@ test("missingProfiles finds the profiles the validator doesn't have", () => {
 test("Claude: logged out is down, a recent failed call is a warning, an old one isn't", () => {
   const now = 10 * 3600_000;
   expect(claudeFinding({ loggedIn: false }, undefined).state).toBe("down");
-  const limited = claudeFinding({ loggedIn: true, subscriptionType: "pro", email: "a@b.c" }, { at: now - 120_000, error: "You've hit your 5-hour limit" }, now);
+  const limited = claudeFinding({ loggedIn: true, subscriptionType: "pro", email: "a@b.c" }, { at: now - 120_000, error: "You've hit your 5-hour limit" }, undefined, now);
   expect(limited.state).toBe("warn");
   expect(limited.detail).toContain("2 min ago, failed: You've hit your 5-hour limit");
   expect(limited.detail).not.toMatch(/a@b\.c|pro\b/); // the page is shown to others: no email, no plan
   // Any token or key counts as logged in, even a wrong one, until a call has worked since the start.
-  for (const authMethod of ["oauth_token", "api_key"]) {
-    const check = (last?: { at: number; error?: string }) => claudeFinding({ loggedIn: true, authMethod }, last, now, now - 1000);
+  for (const own of ["token", "api_key"] as const) {
+    const check = (last?: { at: number; error?: string }) => claudeFinding({ loggedIn: true }, last, own, now, now - 1000);
     expect(check().state).toBe("warn");
     expect(check({ at: now }).state).toBe("ok");
     expect(check({ at: now - 2000 }).state).toBe("warn");
     expect(check({ at: now - 2000, error: "limit of the login used before" }).detail).not.toContain("limit");
     expect(check({ at: now, error: "Invalid API key" }).detail).toContain("failed: Invalid API key");
   }
-  expect(claudeFinding({ loggedIn: true }, { at: now - 6 * 3600_000, error: "x" }, now).state).toBe("ok");
+  expect(claudeFinding({ loggedIn: true }, { at: now - 6 * 3600_000, error: "x" }, undefined, now).state).toBe("ok");
+  // A key that Claude Code's own login stored isn't one of ours.
+  expect(claudeFinding({ loggedIn: true, authMethod: "api_key" }, { at: now - 2000 }, undefined, now, now - 1000).state).toBe("ok");
 });
 
 test("lastClaudeCall reads the newest run and skips calls that never reached Claude", () => {

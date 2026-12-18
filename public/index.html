@@ -70,9 +70,9 @@
   .dot.ok { border-radius:50%; background:var(--good); color:#fff; }
   .dot.err { border-radius:6px; background:var(--bad); color:#fff; }
   .dot.none { border-radius:50%; border:2px dashed var(--line); color:var(--mute); font-weight:400; }
-  .dot.carry { opacity:.4; }
+  .dot.carry { background:#fff; border:2px solid currentColor; } .dot.ok.carry { color:var(--good); } .dot.err.carry { color:var(--bad); }
   .st { font-weight:700; } .st.loaded { color:var(--good); } .st.failed { color:var(--bad); } .st.work { color:var(--mute); font-weight:500; }
-  .why { display:block; font-size:14px; color:var(--bad); font-weight:400; max-width:420px; }
+  .why { display:block; margin-left:14px; font-size:14px; color:var(--bad); font-weight:400; max-width:420px; }
   a { color:var(--accent); font-weight:600; }
   .legend { margin-top:16px; font-size:15px; color:var(--mute); }
   main { padding:16px 32px 40px; }
@@ -90,6 +90,7 @@
   .heroSub { font-size:22px; }
   svg#chart { width:310px; height:120px; }
   #shown { margin:14px 0 0; padding-top:12px; border-top:2px solid var(--line); font-size:22px; }
+  :focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
   #shown:empty { display:none; }
 </style>
 </head>
@@ -160,22 +161,23 @@
   </section>
 
   <section class="grid" id="grid"></section>
-  <div class="legend">Round dot = 0 errors. Square dot = errors found (number inside). Dashed = not reached; faded = carried from the patient's last stage.</div>
+  <div class="legend">Round = no errors. Square = number of errors. Outlined = unchanged since the patient's last check. Dashed = not checked yet.</div>
 </main>
 
 <script>
 "use strict";
 const STAGES = ["raw", "r0", "r1", "r2", "r3"];
-const LABELS = ["raw LLM output", "after auto-fixes", "after repair 1", "after repair 2", "after repair 3"];
+const LABELS = ["first draft", "after automatic fixes", "after Claude's fix 1", "after Claude's fix 2", "after Claude's fix 3"];
+const SHORT = ["draft", "auto", "fix 1", "fix 2", "fix 3"];
 const HOW = { memory: "Claude from memory", code: "Claude wrote a generator", instant: "saved generator", guided: "Claude with the IG's rules", agent: "your agent's generator" };
 const $ = (id) => document.getElementById(id);
 // Modes where one function builds the whole cohort (same idea as isCohortMode in src/types.ts).
-const isCohortMode = (m) => m === "code" || m === "instant";
+const isCohortMode = (m) => m === "code" || m === "instant" || m === "agent";
 let state, es = null, timer = null, shown = null, tween = null;
 
 function fresh() {
   return { runId: null, scenario: "", title: "", backend: "", mode: "", builder: null, facts: null, n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
-           ended: false, failedReason: null, planned: false, loaded: 0, failed: 0 };
+           ended: false, failedReason: null, planned: false, loaded: 0, valid: 0, failed: 0, load: true, generator: null };
 }
 state = fresh();
 
@@ -197,6 +199,7 @@ function apply(e) {
   switch (e.type) {
     case "run_started":
       state.runId = e.runId; state.scenario = e.scenario; state.title = e.title; state.backend = e.backend; state.mode = e.mode || "guided"; state.n = e.n;
+      state.load = e.load !== false; state.generator = e.generator || null;
       state.t0 = Date.parse(e.ts); break;
     case "plan_ready":
       state.planned = true;
@@ -207,15 +210,15 @@ function apply(e) {
       state.order.sort(); break; // code mode's batches arrive in any order
     case "builder": state.builder = e; break;
     case "facts": state.facts = e; break;
-    case "raw": if (p(e.patientId)) { p(e.patientId).stages.raw = e; p(e.patientId).status = "validated raw, auto-fixing"; } break;
-    case "normalized": if (p(e.patientId)) p(e.patientId).status = e.round === 0 ? "validating" : "validating repair " + e.round; break;
+    case "raw": if (p(e.patientId)) { p(e.patientId).stages.raw = e; p(e.patientId).status = "applying automatic fixes"; } break;
+    case "normalized": if (p(e.patientId)) p(e.patientId).status = e.round === 0 ? "validating" : "checking fix " + e.round; break;
     case "round": if (p(e.patientId)) {
       const q = p(e.patientId); q.stages["r" + e.round] = e;
-      q.status = e.errors > 0 ? (isCohortMode(state.mode) ? "waiting for a generator fix" : "repairing (round " + (e.round + 1) + ")") : "loading"; } break;
+      q.status = e.errors > 0 ? (isCohortMode(state.mode) ? "waiting for a generator fix" : "Claude is fixing it (fix " + (e.round + 1) + ")") : state.load ? "loading" : "checked"; } break;
     case "patient_done": if (p(e.patientId)) {
       const q = p(e.patientId); q.done = true; q.status = e.status; q.rounds = e.rounds;
       q.stage = e.stage; q.reason = e.reason; q.link = e.link;
-      if (e.status === "loaded") state.loaded++; else state.failed++; } break;
+      if (e.status === "loaded") state.loaded++; else if (e.status === "valid") state.valid++; else state.failed++; } break;
     case "note": banner(e.text, "info"); break;
     case "run_failed": state.ended = true; state.failedReason = e.reason; state.tEnd = Date.parse(e.ts); break;
     case "run_done": state.ended = true; state.tEnd = Date.parse(e.ts); break;
@@ -276,8 +279,8 @@ function renderChart(tot) {
     const t = mk("text", { x: X(i), y: Y(v) - 11, "text-anchor": "middle", "font-size": 16, "font-weight": 700, fill: "#1c1c1a" });
     t.textContent = String(v); svg.appendChild(t);
   }
-  ["raw", "r0", "r1", "r2", "r3"].forEach((s, i) => {
-    const t = mk("text", { x: X(i), y: 132, "text-anchor": "middle", "font-size": 14, fill: "#6b6a65" }); t.textContent = s; svg.appendChild(t);
+  tot.forEach((_, i) => {
+    const t = mk("text", { x: X(i), y: 132, "text-anchor": "middle", "font-size": 14, fill: "#6b6a65" }); t.textContent = SHORT[i]; svg.appendChild(t);
   });
 }
 
@@ -288,32 +291,36 @@ function render() {
   if (latestKnown) { now = 0; for (const q of state.patients.values()) { const c = last(q); if (c) now += c.distinctErrors; } }
   const all = [...state.patients.values()], checked = all.filter((q) => last(q)).length;
   setCount(now, state.ended && !state.failedReason && state.failed === 0 && checked === all.length);
-  const rawTot = tot[0];
-  $("heroSub").textContent = now === null ? "no validation yet"
-    : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + checked + " of " + Math.max(state.n, all.length) + " patients checked" + (state.failed ? ", " + state.failed + " failed" : "") + ")";
+  let R = 2; for (const q of all) STAGES.forEach((s, i) => { if (q.stages[s]) R = Math.max(R, i + 1); });
+  const total = Math.max(state.n, all.length), draft = tot[0];
+  $("heroSub").textContent = now === null ? "Nothing checked yet"
+    : (draft ? draft + " in the first draft, " + now + " now. " : now === 0 ? "No errors in the first draft. " : "")
+      + checked + " of " + total + " patients checked by the HL7 validator" + (state.failed ? ", " + state.failed + " failed" : "") + ".";
   $("shown").textContent = state.title || state.scenario
-    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (HOW[state.mode] || state.mode) : "";
+    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (HOW[state.mode] || state.mode) + (state.mode === "agent" && state.generator ? ": " + (state.generator.name || "unnamed") + (state.generator.version !== undefined ? ", version " + state.generator.version : "") : "") : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
+  grid.style.gridTemplateColumns = "220px repeat(" + R + ", 110px) 1fr";
   if (state.order.length) {
     grid.appendChild(el("div", "head", "patient"));
-    LABELS.forEach((l) => grid.appendChild(el("div", "head", l)));
+    LABELS.slice(0, R).forEach((l) => grid.appendChild(el("div", "head", l)));
     grid.appendChild(el("div", "head", "status"));
     for (const id of state.order) {
       const q = state.patients.get(id);
       const nameCell = el("div", "cell"); nameCell.appendChild(el("span", "pname", q.name)); nameCell.appendChild(el("span", "pid", id));
       grid.appendChild(nameCell);
       const lastC = last(q);
-      STAGES.forEach((s) => {
+      STAGES.slice(0, R).forEach((s) => {
         const c = el("div", "cell");
         const own = q.stages[s];
         c.appendChild(own ? dot(own, false) : (q.done && lastC ? dot(lastC, true) : dot(null, false)));
         grid.appendChild(c);
       });
       const sc = el("div", "cell");
-      const box = el("span", "st " + (q.status === "loaded" ? "loaded" : q.status === "failed" ? "failed" : "work"));
-      box.textContent = q.status === "loaded" ? "LOADED (" + q.rounds + " repair" + (q.rounds === 1 ? "" : "s") + ")"
+      const box = el("span", "st " + (q.status === "loaded" || q.status === "valid" ? "loaded" : q.status === "failed" ? "failed" : "work"));
+      box.textContent = q.status === "loaded" ? (q.rounds ? "LOADED (" + q.rounds + (q.rounds === 1 ? " fix)" : " fixes)") : "LOADED")
+        : q.status === "valid" ? "VALID"
         : q.status === "failed" ? (q.stage === "load" ? "VALID, NOT LOADED" : "FAILED") : q.status;
       sc.appendChild(box);
       if (q.status === "failed" && q.reason) sc.appendChild(el("span", "why", (q.stage === "load" ? "Aidbox: " : q.stage ? q.stage + ": " : "") + q.reason));
@@ -324,7 +331,8 @@ function render() {
       grid.appendChild(sc);
     }
   }
-  renderChart(tot);
+  $("chart").style.display = tot.some((v) => v > 0) ? "" : "none";
+  renderChart(tot.slice(0, R));
   renderStatus();
 }
 
@@ -336,7 +344,14 @@ function renderStatus() {
   const t = Math.floor(el_ / 60) + ":" + String(el_ % 60).padStart(2, "0");
   let msg;
   if (state.failedReason) msg = "Run failed after " + t;
-  else if (state.ended) msg = "Done in " + t + ": " + state.loaded + " loaded, " + state.failed + " failed";
+  else if (state.ended) {
+    const pl = (k) => k + (k === 1 ? " patient" : " patients");
+    const parts = [];
+    if (state.loaded) parts.push(pl(state.loaded) + " loaded into Aidbox");
+    if (state.valid) parts.push(pl(state.valid) + " valid, not loaded into Aidbox");
+    if (state.failed || !parts.length) parts.push(state.failed + " failed");
+    msg = "Done in " + t + ": " + parts.join(", ");
+  }
   else if (!state.planned) msg = (state.mode === "instant" ? (state.builder && state.builder.status === "writing" ? "Claude is writing the patient generator and the FHIR builder (about a minute, once per scenario)... " : "Making patients... ") : "Planning patients... ") + t;
   else {
     const finished = state.loaded + state.failed;
@@ -344,8 +359,12 @@ function renderStatus() {
   }
   s.textContent = msg;
   const b = state.builder;
-  $("gen").hidden = !b;
-  if (b) {
+  $("gen").hidden = !b && !(state.mode === "agent" && state.generator);
+  if (state.mode === "agent") {
+    const g = state.generator;
+    $("genText").textContent = "Generator: written by your agent" + (g ? " (" + (g.name || "unnamed") + (g.version !== undefined ? ", version " + g.version : "") + ")" : "") + ".";
+    $("genLink").hidden = true;
+  } else if (b) {
     $("genText").textContent = "Generator: " + ({ writing: state.mode === "instant" ? "Claude is writing both functions..." : "Claude is writing it...",
       ready: b.round ? "fixed " + b.round + (b.round === 1 ? " time" : " times") : b.reused ? "reused the saved functions" : "written",
       repairing: "Claude is fixing it (fix " + b.round + ")...", failed: "failed" }[b.status]) + ".";
@@ -412,7 +431,7 @@ async function refreshPast() {
     while (sel.options.length > 1) sel.remove(1);
     for (const x of r.runs) {
       const s = x.summary;
-      const o = el("option", "", x.id + (s ? " (" + s.loaded + " loaded, " + s.failed + " failed)" : ""));
+      const o = el("option", "", x.id + (s ? " (" + s.loaded + " loaded, " + (s.valid ? s.valid + " valid, " : "") + s.failed + " failed)" : ""));
       o.value = x.id; sel.appendChild(o);
     }
     return r;

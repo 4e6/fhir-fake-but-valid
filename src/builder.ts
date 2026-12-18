@@ -1,11 +1,9 @@
 // "code" mode: the LLM writes one function that turns a planned patient into a Bundle; we run it for the whole cohort.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { config } from "./config.ts";
 import { template } from "./generator.ts";
 import { RefusalError } from "./llm/index.ts";
+import { runSandboxed, sandboxFailure } from "./sandbox.ts";
 import type { Scenario, Sketch } from "./scenarios.ts";
 import type { Bundle, LlmBackend, LlmRole, PaletteEntry, ValidationIssue } from "./types.ts";
 
@@ -97,39 +95,12 @@ for (const s of sketches) {
 await Bun.write(Bun.stdout, JSON.stringify(out));
 `;
 
-/**
- * Runs LLM-written code, so: own process, no environment, a time limit, and on macOS no network, no writes and no reads
- * from the home folder (except the Bun binary, in case it's installed there). Elsewhere there is no such sandbox.
- */
+/** Runs LLM-written code in the sandbox (src/sandbox.ts) and returns one result per patient. */
 export async function runBuilder(code: string, palette: PaletteEntry[], sketches: Sketch[]): Promise<Record<string, BuildResult>> {
-  const dir = mkdtempSync(join(tmpdir(), "fbv-builder-"));
-  try {
-    writeFileSync(join(dir, "builder.mjs"), code);
-    writeFileSync(join(dir, "run.mjs"), RUNNER);
-    const bun = process.execPath;
-    const argv = [bun, "run", "--no-install", join(dir, "run.mjs")];
-    if (process.platform === "darwin") {
-      const q = (p: string) => JSON.stringify(resolve(p));
-      argv.unshift("/usr/bin/sandbox-exec", "-p", [
-        // No forking either: a grandchild would survive the time limit and keep stdout open.
-        "(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)",
-        `(deny file-read-data (subpath ${q(homedir())}))(allow file-read-data (subpath ${q(dirname(bun))}))`,
-        `(deny process-exec)(allow process-exec (literal ${q(bun)}))`,
-      ].join(""));
-    }
-    const proc = Bun.spawn(argv, {
-      cwd: dir, env: {}, stdout: "pipe", stderr: "pipe",
-      stdin: new Blob([JSON.stringify({ sketches, palette: Object.fromEntries(palette.map((p) => [p.key, p])) })]),
-    });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; proc.kill("SIGKILL"); }, config.builderTimeoutMs);
-    const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    clearTimeout(timer);
-    let results: Record<string, BuildResult> = {};
-    let error = timedOut ? `The module didn't finish within ${config.builderTimeoutMs / 1000}s` : `The module crashed (exit ${exit}): ${stderr.trim().slice(0, 500)}`;
-    try { results = JSON.parse(stdout); } catch { /* reported per patient below */ }
-    return Object.fromEntries(sketches.map((s) => [s.id, results[s.id] ?? { error }]));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const r = await runSandboxed({ "builder.mjs": code, "run.mjs": RUNNER }, "run.mjs",
+    { sketches, palette: Object.fromEntries(palette.map((p) => [p.key, p])) });
+  let results: Record<string, BuildResult> = {};
+  const error = sandboxFailure(r);
+  try { results = JSON.parse(r.stdout); } catch { /* reported per patient below */ }
+  return Object.fromEntries(sketches.map((s) => [s.id, results[s.id] ?? { error }]));
 }

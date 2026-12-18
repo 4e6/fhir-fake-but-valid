@@ -4,3 +4,4 @@ node_modules/
 runs/
 .claude/worktrees/
 igs/
+generators/

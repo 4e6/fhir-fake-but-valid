@@ -13,7 +13,7 @@ const take = () => new Promise<number>((r) => { const uid = free.pop(); if (uid)
 const give = (uid: number) => { const next = waiting.shift(); if (next) next(uid); else free.push(uid); };
 
 const as = (uid: number, ...argv: string[]) => ["/usr/bin/setpriv", `--reuid=${uid}`, `--regid=${uid}`, "--clear-groups", "--no-new-privs", "--bounding-set=-all", ...argv];
-const MAX_OUTPUT = 128 * 1024 * 1024; // 500 patients are about 10 MB
+const MAX_OUTPUT = 32 * 1024 * 1024; // 500 patients are about 10 MB
 /** At most this many processes and threads per job (Bun itself needs 20 or more, depending on the CPUs). 4 jobs stay well under pids_limit in
  *  compose.yaml, so one job can't take the room of the others. */
 const limited = (uid: number, ...argv: string[]) => ["/usr/bin/prlimit", "--nproc=128:128", "--core=0:0", ...as(uid, ...argv)];
@@ -23,9 +23,12 @@ const pidsOf = (uid: number): number[] => readdirSync("/proc").filter((p) => /^\
 /** Kills every process of a job's user. From this process, never through a helper with the job's user: the job could stop
  *  the helper first. Repeated, because a process can fork while it's being killed. */
 const killAll = async (uid: number) => {
-  for (let i = 0; i < 400; i++) {
+  // One empty scan isn't proof: a process that keeps forking can move to a new pid while /proc is being read.
+  for (let i = 0, empty = 0; i < 400; i++) {
     const pids = pidsOf(uid);
-    if (!pids.length) return;
+    empty = pids.length ? 0 : empty + 1;
+    if (empty === 5) return;
+    if (empty) { await Bun.sleep(1); continue; }
     for (const p of pids) try { process.kill(p, "SIGKILL"); } catch { /* gone meanwhile */ }
     await Bun.sleep(5);
   }

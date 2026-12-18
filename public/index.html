@@ -298,7 +298,7 @@ function render() {
     : (draft ? draft + " in the first draft, " + now + " now. " : now === 0 ? "No errors in the first draft. " : "")
       + checked + " of " + total + " patients checked by the HL7 validator" + (state.failed ? ", " + state.failed + " failed" : "") + ".";
   $("shown").textContent = state.title || state.scenario
-    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (state.mode === "instant" && !(state.builder ? state.builder.reused : state.facts) ? "new generator" : HOW[state.mode] || state.mode) + (state.mode === "agent" && state.generator ? ": " + (state.generator.name || "unnamed") + (state.generator.version !== undefined ? ", version " + state.generator.version : "") : "") : "";
+    ? "Results: " + (state.title || state.scenario) + ", " + state.n + (state.n === 1 ? " patient, " : " patients, ") + (state.mode === "instant" && (state.facts ? !state.facts.reused : state.builder) ? "new generator" : HOW[state.mode] || state.mode) + (state.mode === "agent" && state.generator ? ": " + (state.generator.name || "unnamed") + (state.generator.version !== undefined ? ", version " + state.generator.version : "") : "") : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);

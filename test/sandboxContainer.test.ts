@@ -73,3 +73,32 @@ inStack("a fork bomb ends at its time limit and the sandbox recovers", async () 
   expect(bombs.every((r) => r.timedOut || r.exit !== 0)).toBe(true);
   expect((await Promise.all([1, 2, 3, 4].map((i) => js(`return ${i};`)))).map((r) => r.out)).toEqual([1, 2, 3, 4]);
 }, 60_000);
+
+inStack("a job that stops every process of its user can't freeze the cleanup", async () => {
+  const t = Date.now();
+  const r = await js(`spawn("/bin/sh", ["-c", "trap '' TERM; while :; do kill -STOP -1; done"], { detached: true, stdio: "ignore" }); while (true) attempt(() => process.kill(-1, "SIGSTOP"));`, 1500);
+  expect(r.timedOut).toBe(true);
+  expect(Date.now() - t).toBeLessThan(10_000);
+  expect((await Promise.all([1, 2, 3, 4].map((i) => js(`return ${i};`)))).map((x) => x.out)).toEqual([1, 2, 3, 4]);
+}, 30_000);
+
+inStack("can't create shared memory, semaphores or message queues, which would outlive it", async () => {
+  const { out } = await js(`const { dlopen } = await import("bun:ffi");
+    const c = dlopen("libc.so.6", { shmget: { args: ["i32", "u64", "i32"], returns: "i32" }, msgget: { args: ["i32", "i32"], returns: "i32" }, semget: { args: ["i32", "i32", "i32"], returns: "i32" }, mq_open: { args: ["cstring", "i32", "u32", "ptr"], returns: "i32" } }).symbols;
+    return [c.shmget(77, 4096, 0o1666), c.msgget(77, 0o1666), c.semget(77, 1, 0o1666), c.mq_open(Buffer.from("/fbv\\0"), 0o102, 0o666, null)];`);
+  expect(out).toEqual([-1, -1, -1, -1]);
+});
+
+inStack("endless output is cut off, and the sandbox survives it", async () => {
+  const [flood, beside] = await Promise.all([
+    runSandboxed({ "m.mjs": `const s = "x".repeat(1 << 20); const fs = await import("node:fs"); while (true) try { fs.writeSync(1, s); } catch {}` }, "m.mjs", {}, 20_000),
+    js(`await new Promise((r) => setTimeout(r, 1500)); return "fine";`),
+  ]);
+  expect(flood.stderr).toContain("printed more than");
+  expect(flood.exit).not.toBe(0);
+  expect(beside.out).toBe("fine");
+}, 40_000);
+
+inStack("can't list the folders of other jobs", async () => {
+  expect((await js(`return attempt(() => fs.readdirSync("/jobs"));`)).out).toBe("EACCES");
+});

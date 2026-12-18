@@ -10,6 +10,8 @@ COPY . .
 # Created here so that new volumes belong to the app's user (the sandbox's socket folder: only root writes, its group may enter).
 RUN mkdir -p /home/bun/.fhir/packages && chown -R bun:bun /home/bun && install -d -o root -g bun -m 0750 /sandbox
 ENV FBV_CONTAINER=1 BIND_HOST=0.0.0.0 SANDBOX_SOCKET=/sandbox/run.sock DISABLE_AUTOUPDATER=1
+# Defaults that docker.env can change: where this process finds Aidbox, and where the user's browser does.
+ENV AIDBOX_URL=http://host.docker.internal:8080 AIDBOX_PUBLIC_URL=http://localhost:8080
 USER bun
 CMD ["bun", "run", "src/server.ts"]
 

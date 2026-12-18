@@ -25,13 +25,10 @@ services:
     network_mode: service:network
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Not named .env: Bun reads that by itself, so it would also change the app when it runs outside Docker.
+    env_file: [{ path: docker.env, required: false }]
     environment:
       PORT: ${APP_PORT:-3000}
-      AIDBOX_URL: ${AIDBOX_URL:-http://host.docker.internal:8080}
-      AIDBOX_PUBLIC_URL: ${AIDBOX_PUBLIC_URL:-http://localhost:8080}
-      # Empty: read from aidbox/docker-compose.yaml.
-      AIDBOX_SECRET: ${AIDBOX_SECRET:-}
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       RUNS_DIR: ${PWD}/runs
       IGS_DIR: ${PWD}/igs
       GENERATORS_DIR: ${PWD}/generators
@@ -67,12 +64,15 @@ services:
     ipc: none
     read_only: true
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, SETPCAP]
+    cap_add: [SETUID, SETGID, SETPCAP, KILL] # to start jobs as other users without any capability, and to end them
     security_opt: ["no-new-privileges:true"]
     pids_limit: 640 # 4 jobs of 128 at most, and the server
     mem_limit: 2g
-    # /dev/mqueue would otherwise be writable: a job could leave messages there for the next one.
-    tmpfs: ["/jobs:mode=0755,size=64m", "/dev/mqueue:ro,size=4k"]
+    memswap_limit: 2g
+    # No shared memory, semaphores or message queues: they would outlive a job and take the memory of the next ones.
+    sysctls: { kernel.shmmni: 0, kernel.msgmni: 0, kernel.sem: "0 0 0 0", fs.mqueue.queues_max: 0 }
+    # 0711: jobs can't list each other's folders.
+    tmpfs: ["/jobs:mode=0711,size=64m", "/dev/mqueue:ro,size=4k"]
     volumes:
       - sandbox-socket:/sandbox
 

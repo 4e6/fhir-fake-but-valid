@@ -39,7 +39,7 @@ export const config = {
   advice: inContainer ? {
     validator: "docker compose up -d validator",
     validatorRestart: "docker compose restart validator",
-    claudeLogin: "Run claude setup-token on your computer, put the token in .env as CLAUDE_CODE_OAUTH_TOKEN, then: docker compose up -d",
+    claudeLogin: "Run claude setup-token on your computer, put the token in docker.env as CLAUDE_CODE_OAUTH_TOKEN, then: docker compose up -d",
   } : {
     validator: "bun run validator",
     validatorRestart: "bun run validator",

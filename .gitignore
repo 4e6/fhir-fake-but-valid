@@ -6,3 +6,4 @@ runs/
 igs/
 generators/
 .env
+docker.env

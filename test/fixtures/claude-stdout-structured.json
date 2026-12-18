@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"result":"","stop_reason":"tool_use","structured_output":{"patients":[]},"total_cost_usd":0.13,"usage":{"input_tokens":6,"output_tokens":4108,"cache_creation_input_tokens":6183,"cache_read_input_tokens":7297}}

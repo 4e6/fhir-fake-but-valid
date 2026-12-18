@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":true,"result":"You've hit your usage limit. Resets at 5pm.","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}

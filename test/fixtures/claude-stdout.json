@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"duration_ms":9120,"result":"```json\n{\"resourceType\":\"Bundle\",\"type\":\"transaction\",\"entry\":[]}\n```","stop_reason":"end_turn","total_cost_usd":0.052,"usage":{"input_tokens":6,"output_tokens":210,"cache_creation_input_tokens":1200,"cache_read_input_tokens":0}}

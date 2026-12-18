@@ -6,7 +6,7 @@ export class ValidatorUnavailableError extends Error {}
 
 const SEVERITIES = ["fatal", "error", "warning", "information"];
 /** "Unable to find a profile match" on every resource that references an invalid one. */
-const CASCADE_IDS = new Set(["Reference_REF_CantMatchChoice"]);
+export const CASCADE_IDS = new Set(["Reference_REF_CantMatchChoice"]);
 
 export function parseOutcome(oo: Json): ValidationIssue[] {
   return (oo?.issue ?? []).map((i: Json): ValidationIssue => {

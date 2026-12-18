@@ -89,6 +89,18 @@
   #agentPanel > summary { padding:9px 14px; cursor:pointer; color:var(--accent); font-weight:600; font-size:17px; }
   #agentBody { padding:0 14px 12px; font-size:18px; }
   #agentBody p { margin:8px 0; }
+  #errPanel { margin:4px 0 14px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  #errPanel > summary { padding:9px 14px; cursor:pointer; color:var(--accent); font-weight:600; font-size:18px; }
+  #errBody { padding:0 14px 10px; font-size:18px; }
+  .errGroup { padding:10px 0; border-top:1px solid var(--line); }
+  .errGroup h3 { margin:0; font-size:20px; } .errGroup h3 .mute { font-weight:400; font-size:17px; }
+  .errGroup p { margin:2px 0 6px; }
+  .errEx { display:grid; grid-template-columns:max-content 1fr; gap:2px 12px; margin:4px 0 8px; overflow-wrap:anywhere; }
+  .errEx .was { color:var(--bad); } .errEx .now { color:var(--good); }
+  .errGroup details { font-size:16px; } .errGroup summary { cursor:pointer; color:var(--mute); }
+  .errGroup code { overflow-wrap:anywhere; }
+  button.dot { border:0; padding:0; cursor:pointer; font-family:inherit; } button.dot.carry { border:2px solid currentColor; }
+  button.dot:hover { outline:3px solid var(--ink); outline-offset:2px; }
   .cmd { display:flex; gap:12px; align-items:center; }
   .cmd code { flex:1; min-width:0; overflow-x:auto; white-space:nowrap; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
   .cmd button { font-size:18px; padding:8px 16px; }
@@ -177,6 +189,11 @@
     </div>
     <svg id="chart" viewBox="0 0 360 140" aria-label="Total errors per stage"></svg>
   </section>
+
+  <details id="errPanel" hidden>
+    <summary id="errSummary">What was wrong, and who fixed it</summary>
+    <div id="errBody"></div>
+  </details>
 
   <section class="grid" id="grid"></section>
   <div class="legend">Round = no errors. Square = number of errors. Outlined = unchanged since the patient's last check. Dashed = not checked yet.</div>
@@ -302,6 +319,62 @@ function renderChart(tot) {
   });
 }
 
+/* ---------- what was wrong ---------- */
+let errs = { runId: null, groups: null, patient: null, name: "", atEnd: null };
+async function loadErrors() {
+  const runId = state.runId;
+  if (!runId) return;
+  let groups = null;
+  try { const r = await fetch("/api/runs/" + encodeURIComponent(runId) + "/errors"); if (r.ok) groups = await r.json(); } catch { /* shown below */ }
+  if (runId !== state.runId) return; // another run was opened meanwhile
+  errs.runId = runId; errs.groups = groups;
+  renderErrors();
+}
+/** A red square opens the panel on that patient. */
+function errButton(d, id, name) {
+  const b = el("button", d.className, d.textContent);
+  b.title = "Show what was wrong"; b.setAttribute("aria-label", name + ": " + d.textContent + " errors. Show what was wrong");
+  b.onclick = () => { errs.patient = id; errs.name = name; $("errPanel").open = true; loadErrors(); $("errPanel").scrollIntoView({ block: "nearest" }); };
+  return b;
+}
+function renderErrors() {
+  const body = $("errBody"); body.textContent = "";
+  const groups = errs.runId === state.runId ? errs.groups : null;
+  if (!groups) { body.append(el("p", "mute", errs.runId === state.runId ? "The errors couldn't be read." : "Loading...")); return; }
+  if (errs.patient) {
+    const p = el("p"), all = el("button", "", "Show all patients");
+    all.onclick = () => { errs.patient = null; renderErrors(); };
+    p.append("Only " + errs.name + " (" + errs.patient + "). ", all); body.append(p);
+  }
+  const by = (i) => i.fixedAt === null ? (state.ended ? "still wrong" : "not fixed yet") : i.fixedAt === 1 ? "fixed automatically" : "fixed by Claude (fix " + (i.fixedAt - 1) + ")";
+  let shown = 0;
+  for (const g of groups) {
+    const items = g.items.filter((i) => !errs.patient || i.patient === errs.patient);
+    if (!items.length) continue;
+    shown++;
+    const box = el("div", "errGroup"), h = el("h3", "", g.title + " "), people = new Set(items.map((i) => i.patient)).size;
+    h.append(el("span", "mute", items.length + (items.length === 1 ? " error" : " errors") + (errs.patient ? "" : " in " + people + (people === 1 ? " patient" : " patients")) + (g.resource ? ", in " + g.resource : "")));
+    box.append(h, el("p", "mute", g.why));
+    // The same mistake repeats across patients: show each different one once, three at most.
+    const different = [...new Map(items.map((i) => [i.where + "|" + i.was + "|" + i.now, i])).values()];
+    for (const i of different.slice(0, 3)) {
+      const ex = el("div", "errEx");
+      if (i.where) ex.append(el("span", "mute", "Where"), el("span", "", i.where));
+      if (i.was !== undefined) ex.append(el("span", "mute", "Was"), el("span", "was", i.was));
+      if (i.now !== undefined) ex.append(el("span", "mute", "Now"), el("span", "now", i.now));
+      box.append(ex);
+    }
+    if (different.length > 3) box.append(el("p", "mute", "and " + (different.length - 3) + " more like these"));
+    const counts = new Map(); for (const i of items) counts.set(by(i), (counts.get(by(i)) || 0) + 1);
+    const late = items.filter((i) => i.firstSeen > 0).length;
+    box.append(el("p", "", "Result: " + [...counts].map(([k, n]) => (counts.size > 1 ? n + " " : "") + k).join(", ") + (late ? ". " + (late === items.length ? "Appeared" : late + " appeared") + " after the first draft" : "") + "."));
+    const raw = el("details"); raw.append(el("summary", "", "The validator's own words"));
+    for (const m of [...new Set(different.slice(0, 3).map((i) => i.message))]) { const p = el("p"); p.append(el("code", "", m)); raw.append(p); }
+    box.append(raw); body.append(box);
+  }
+  if (!shown) body.append(el("p", "mute", "No errors found here."));
+}
+
 function render() {
   const tot = totals();
   const latestKnown = [...state.patients.values()].some((q) => last(q));
@@ -332,7 +405,8 @@ function render() {
       STAGES.slice(0, R).forEach((s) => {
         const c = el("div", "cell");
         const own = q.stages[s];
-        c.appendChild(own ? dot(own, false) : (q.done && lastC ? dot(lastC, true) : dot(null, false)));
+        const d = own ? dot(own, false) : (q.done && lastC ? dot(lastC, true) : dot(null, false));
+        c.appendChild(d.classList.contains("err") ? errButton(d, id, q.name) : d);
         grid.appendChild(c);
       });
       const sc = el("div", "cell");
@@ -350,6 +424,8 @@ function render() {
     }
   }
   $("chart").style.display = tot.some((v) => v > 0) ? "" : "none";
+  $("errPanel").hidden = !tot.some((v) => v > 0);
+  if (state.ended && errs.atEnd !== state.runId && !$("errPanel").hidden) { errs.atEnd = state.runId; loadErrors(); } // now it's known who fixed what
   renderChart(tot.slice(0, R));
   renderStatus();
 }
@@ -411,6 +487,7 @@ function queueRender() {
 function attach(runId, live) {
   if (es) { es.close(); es = null; }
   state = fresh(); state.runId = runId; shown = null;
+  errs = { runId: null, groups: null, patient: null, name: "", atEnd: null }; $("errPanel").open = false;
   render();
   es = new EventSource("/api/runs/" + encodeURIComponent(runId) + "/events");
   // The server replays the whole history on every (re)connect, so start from scratch each time.
@@ -622,6 +699,8 @@ $("agentCopy").onclick = async () => {
   catch { getSelection().selectAllChildren($("agentCmd")); b.textContent = "Press Cmd+C"; } // no clipboard access: select it instead
   setTimeout(() => { b.textContent = "Copy"; }, 2000);
 };
+
+$("errPanel").ontoggle = () => { if ($("errPanel").open && errs.runId !== state.runId) { renderErrors(); loadErrors(); } };
 
 $("run").onclick = async () => {
   banner("");

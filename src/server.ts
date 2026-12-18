@@ -8,6 +8,7 @@ import * as realIgs from "./igs.ts";
 import { defaultDeps, startRun, type Deps, type StartOpts } from "./pipeline.ts";
 import type { RunEvent } from "./types.ts";
 import type { McpApi } from "./mcp.ts";
+import { errorReport } from "./errorReport.ts";
 
 export interface ServerOpts {
   port?: number;
@@ -218,6 +219,15 @@ export function createServer(opts: ServerOpts = {}) {
         if (typeof body?.package === "string") return startIgJob(() => igs.startLoad(body.package));
         if (typeof body?.description === "string") return startIgJob(() => igs.startCreate(body.description));
         return json({ error: "send a package or a description" }, 400);
+      }
+
+      // What the validator found in a run's drafts, grouped for people.
+      const er = path.match(/^\/api\/runs\/([^/]+)\/errors$/);
+      if (req.method === "GET" && er) {
+        if (!isSafeRunId(er[1]!)) return json({ error: "bad run id" }, 400);
+        const dir = join(runsDir, er[1]!);
+        if (!existsSync(dir)) return json({ error: "no such run" }, 404);
+        return json(errorReport(dir));
       }
 
       // Code mode: the newest version of the generator the LLM wrote, as plain text.

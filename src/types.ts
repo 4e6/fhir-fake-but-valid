@@ -23,8 +23,12 @@ export interface ValidationIssue {
 }
 
 /** How the first draft is written. "guided": IG guide + verified codes in the prompt. "memory": only the profile URLs, so
- *  the draft shows what the LLM knows by itself; repairs always get the guide. */
-export type GeneratorMode = "guided" | "memory";
+ *  the draft shows what the LLM knows by itself; repairs always get the guide. "code": the LLM writes one function that
+ *  builds every patient's Bundle, and repairs fix that function. */
+export type GeneratorMode = "guided" | "memory" | "code";
+export const GENERATOR_MODES: GeneratorMode[] = ["guided", "memory", "code"];
+/** Patients per run. Code mode only pays for planning each patient, so it can go further. */
+export const maxPatients = (mode: GeneratorMode) => (mode === "code" ? 500 : 200);
 
 /** "raw" = the generator's untouched output; 0 = after normalizing; 1..maxRepairs = after each repair. */
 export type Stage = "raw" | number;
@@ -78,6 +82,8 @@ export type RunEventBody =
   | { type: "run_started"; scenario: string; title: string; mode: GeneratorMode; n: number; backend: string; models: Record<LlmRole, string> }
   /** Sent once per planner chunk; patients accumulate. */
   | { type: "plan_ready"; patients: { id: string; name: string }[] }
+  /** Code mode: what is happening to the shared builder function. round 0 = first version. */
+  | { type: "builder"; round: number; status: "writing" | "ready" | "repairing" | "failed"; reason?: string }
   | { type: "raw"; patientId: string; errors: number; distinctErrors: number; warnings: number }
   | { type: "normalized"; patientId: string; round: number; fixes: string[] }
   | { type: "round"; patientId: string; round: number; errors: number; distinctErrors: number; warnings: number }

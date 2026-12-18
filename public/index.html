@@ -52,14 +52,16 @@
     <select id="scenario" aria-label="Scenario"></select>
     <select id="mode" aria-label="First draft">
       <option value="memory">First draft: LLM from memory</option>
+      <option value="code">Claude writes a generator (fast)</option>
       <option value="guided">First draft: with IG guide + verified codes</option>
     </select>
-    <label>Patients <input id="n" type="number" min="1" max="200" value="5"></label>
+    <label>Patients <input id="n" type="number" min="1" max="500" value="5"></label>
     <button id="run">Run</button>
     <select id="past" aria-label="Past runs"><option value="">Open a past run...</option></select>
   </div>
   <div id="banner" role="alert"></div>
   <div id="status"></div>
+  <div id="gen" class="mute" hidden><span id="genText"></span> <a id="genLink" target="_blank" rel="noopener" hidden>View the code</a></div>
 
   <section class="hero">
     <div id="count" class="none">&ndash;</div>
@@ -82,7 +84,7 @@ const $ = (id) => document.getElementById(id);
 let state, es = null, timer = null, shown = null, tween = null;
 
 function fresh() {
-  return { runId: null, scenario: "", title: "", backend: "", mode: "", n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
+  return { runId: null, scenario: "", title: "", backend: "", mode: "", builder: null, n: 0, patients: new Map(), order: [], t0: null, tEnd: null,
            ended: false, failedReason: null, planned: false, loaded: 0, failed: 0 };
 }
 state = fresh();
@@ -109,14 +111,15 @@ function apply(e) {
     case "plan_ready":
       state.planned = true;
       for (const x of e.patients) if (!state.patients.has(x.id)) {
-        state.patients.set(x.id, { id: x.id, name: x.name, stages: {}, status: "generating", done: false });
+        state.patients.set(x.id, { id: x.id, name: x.name, stages: {}, status: state.mode === "code" ? "planned" : "generating", done: false });
         state.order.push(x.id);
       } break;
+    case "builder": state.builder = e; break;
     case "raw": if (p(e.patientId)) { p(e.patientId).stages.raw = e; p(e.patientId).status = "validated raw, auto-fixing"; } break;
     case "normalized": if (p(e.patientId)) p(e.patientId).status = e.round === 0 ? "validating" : "validating repair " + e.round; break;
     case "round": if (p(e.patientId)) {
       const q = p(e.patientId); q.stages["r" + e.round] = e;
-      q.status = e.errors > 0 ? "repairing (round " + (e.round + 1) + ")" : "loading"; } break;
+      q.status = e.errors > 0 ? (state.mode === "code" ? "waiting for a generator fix" : "repairing (round " + (e.round + 1) + ")") : "loading"; } break;
     case "patient_done": if (p(e.patientId)) {
       const q = p(e.patientId); q.done = true; q.status = e.status; q.rounds = e.rounds;
       q.stage = e.stage; q.reason = e.reason; q.link = e.link;
@@ -195,7 +198,7 @@ function render() {
   const rawTot = tot[0];
   $("heroSub").textContent = now === null ? "no validation yet"
     : (rawTot !== null ? "raw LLM output: " + rawTot + " \u2192 now: " + now : "now: " + now) + "   (" + checked + " of " + Math.max(state.n, all.length) + " patients checked" + (state.failed ? ", " + state.failed + " failed" : "") + ")";
-  $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + (state.mode === "memory" ? "LLM from memory" : "with IG guide") + "  |  backend: " + state.backend : "";
+  $("meta").textContent = state.backend ? (state.title ? state.title + "  |  " : "") + "first draft: " + ({ memory: "LLM from memory", code: "generator written by Claude" }[state.mode] || "with IG guide") + "  |  backend: " + state.backend : "";
 
   const grid = $("grid");
   while (grid.firstChild) grid.removeChild(grid.firstChild);
@@ -243,9 +246,17 @@ function renderStatus() {
   else if (!state.planned) msg = "Planning patients... " + t;
   else {
     const finished = state.loaded + state.failed;
-    msg = "Generating and validating: " + finished + " of " + state.n + " patients finished... " + t;
+    msg = (state.mode === "code" ? "Planning, building and validating: " : "Generating and validating: ") + finished + " of " + state.n + " patients finished... " + t;
   }
   s.textContent = msg;
+  const b = state.builder;
+  $("gen").hidden = !b;
+  if (b) {
+    $("genText").textContent = "Generator: " + ({ writing: "Claude is writing it...", ready: b.round ? "fixed " + b.round + (b.round === 1 ? " time" : " times") : "written",
+      repairing: "Claude is fixing it (fix " + b.round + ")...", failed: "failed" }[b.status]) + ".";
+    $("genLink").hidden = b.round === 0 && b.status !== "ready";
+    $("genLink").href = "/api/runs/" + encodeURIComponent(state.runId) + "/builder";
+  }
   if (state.failedReason) banner("Run failed: " + state.failedReason, "");
 }
 

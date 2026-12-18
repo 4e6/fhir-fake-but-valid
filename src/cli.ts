@@ -2,14 +2,14 @@ import { existsSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { config } from "./config.ts";
 import { defaultDeps, startRun, type Summary } from "./pipeline.ts";
-import type { LoadedRef, RunEvent } from "./types.ts";
+import { GENERATOR_MODES, maxPatients, type GeneratorMode, type LoadedRef, type RunEvent } from "./types.ts";
 
 const tty = !!process.stdout.isTTY;
 const c = (code: number, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const red = (s: string) => c(31, s), green = (s: string) => c(32, s), dim = (s: string) => c(2, s), bold = (s: string) => c(1, s);
 
 const USAGE = `Usage:
-  bun run src/cli.ts run --scenario <name> --n <1..200> [--mode guided|memory] [--k <concurrency>]
+  bun run src/cli.ts run --scenario <name> --n <1..200, code mode 1..500> [--mode guided|memory|code] [--k <concurrency>]
   bun run src/cli.ts palette verify <scenario>
   bun run src/cli.ts cleanup <runDir|all>
   bun run src/cli.ts report <runDir>`;
@@ -97,11 +97,11 @@ export function renderTable(rows: Map<string, Row>, header: string[], size?: { c
 async function cmdRun(args: string[]): Promise<number> {
   const f = parseFlags(args);
   if (!f.scenario) die(`--scenario is required\n${USAGE}`);
-  const n = intFlag(f.n, "n", 1, 200);
+  const mode = (f.mode ?? "guided") as GeneratorMode;
+  if (!GENERATOR_MODES.includes(mode)) die(`--mode must be one of ${GENERATOR_MODES.join(", ")}, got "${mode}"`);
+  const n = intFlag(f.n, "n", 1, maxPatients(mode));
   if (n === undefined) die(`--n is required\n${USAGE}`);
   const k = intFlag(f.k, "k", 1, 32);
-  const mode = f.mode ?? "guided";
-  if (mode !== "guided" && mode !== "memory") die(`--mode must be guided or memory, got "${mode}"`);
   const deps = await defaultDeps();
   const known = (await deps.listScenarios()).map((s) => s.name);
   if (!known.includes(f.scenario)) die(`Unknown scenario "${f.scenario}". Available: ${known.join(", ")}`);
@@ -118,6 +118,7 @@ async function cmdRun(args: string[]): Promise<number> {
   };
   const plain = (e: RunEvent) => {
     if (e.type === "plan_ready") console.log(`planned: ${e.patients.map((p) => `${p.id} ${p.name}`).join(", ")}`);
+    else if (e.type === "builder") console.log(`generator v${e.round}: ${e.status}${e.reason ? ` (${e.reason})` : ""}`);
     else if (e.type === "raw") console.log(`${e.patientId} raw ${e.distinctErrors} errors`);
     else if (e.type === "round") console.log(`${e.patientId} r${e.round} ${e.distinctErrors} errors`);
     else if (e.type === "patient_done") console.log(`${e.patientId} ${e.status.toUpperCase()} after ${e.rounds} repairs${e.reason ? ` (${e.stage}: ${e.reason})` : ""}`);

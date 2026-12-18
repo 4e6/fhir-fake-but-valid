@@ -14,6 +14,10 @@ export const config = {
   concurrency: { api: 5, "claude-code": 3 },
   maxRepairs: 3,
   planChunk: 10,
+  /** "code" mode has no per-patient LLM calls, so its few planner calls run side by side. */
+  codeModeConcurrency: 6,
+  serviceConcurrency: 6,
+  builderTimeoutMs: 60_000,
   llmTimeoutMs: 10 * 60_000,
   serviceTimeoutMs: 120_000,
   validatorUrl: process.env.VALIDATOR_URL ?? "http://localhost:8099",

@@ -50,6 +50,18 @@ export function makeDeps(o: FakeOpts = {}): Deps {
         yield chunk as any;
       }
     },
+    planPatientsParallel(b: any, sc: any, n: number) { return (this as any).planPatients(b, sc, n); },
+    async writeBuilder(b: any) { await b.complete({ role: "generator", system: "", user: "", maxTokens: 1 }); return "v0"; },
+    async repairBuilder(b: any, _s: any, code: string) {
+      await b.complete({ role: "repairer", system: "", user: "", maxTokens: 1 });
+      const k = Number(code.slice(1)) + 1;
+      if (o.repairThrows?.("builder", k)) throw new Error("repair exploded");
+      return "v" + k;
+    },
+    async runBuilder(code: string, _p: any, sketches: any[]) {
+      const k = Number(code.slice(1));
+      return Object.fromEntries(sketches.map((s) => [s.id, { bundle: bundleWith(k ? (o.repairErrs ?? (() => 0))(s.id, k) : (o.rawErrs ?? (() => 3))(s.id), { pid: s.id, k }) }]));
+    },
     async generateBundle(b: any, _s: any, sk: any) {
       await b.complete({ role: "generator", system: "", user: "", maxTokens: 1 });
       if (o.generateThrows?.(sk.id)) throw new Error("LLM exploded");

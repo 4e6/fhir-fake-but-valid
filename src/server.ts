@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { config, ROOT } from "./config.ts";
 import { isSafeRunId, isTerminal, readEvents, type RunLog } from "./events.ts";
+import { GENERATOR_MODES, maxPatients } from "./types.ts";
 import { defaultDeps, startRun, type Deps } from "./pipeline.ts";
 import type { RunEvent } from "./types.ts";
 
@@ -114,19 +115,29 @@ export function createServer(opts: ServerOpts = {}) {
         try { body = await req.json(); } catch { return json({ error: "body must be JSON" }, 400); }
         const n = Number(body?.n);
         const k = body?.k === undefined ? undefined : Number(body.k);
-        if (!Number.isInteger(n) || n < 1 || n > 200) return json({ error: "n must be an integer from 1 to 200" }, 400);
+        const mode = body?.mode ?? "guided";
+        if (!GENERATOR_MODES.includes(mode)) return json({ error: `mode must be one of ${GENERATOR_MODES.join(", ")}` }, 400);
+        if (!Number.isInteger(n) || n < 1 || n > maxPatients(mode)) return json({ error: `n must be an integer from 1 to ${maxPatients(mode)}` }, 400);
         if (k !== undefined && (!Number.isInteger(k) || k < 1 || k > 32)) return json({ error: "k must be an integer from 1 to 32" }, 400);
         const deps = await getDeps();
         const names = (await deps.listScenarios()).map((s) => s.name);
         if (typeof body?.scenario !== "string" || !names.includes(body.scenario)) return json({ error: `unknown scenario; available: ${names.join(", ")}` }, 400);
         if (active) return json({ error: "a run is already active", runId: active }, 409); // re-check after awaits
-        const mode = body.mode ?? "guided";
-        if (mode !== "guided" && mode !== "memory") return json({ error: "mode must be guided or memory" }, 400);
         const run = startRun({ scenario: body.scenario, n, k, mode, deps, runsDir: opts.runsDir });
         active = latest = run.runId;
         live.set(run.runId, run.log);
         run.done.then(() => {}, () => {}).finally(() => { if (active === run.runId) active = undefined; });
         return json({ runId: run.runId }, 201);
+      }
+
+      // Code mode: the newest version of the generator the LLM wrote, as plain text.
+      const g = path.match(/^\/api\/runs\/([^/]+)\/builder$/);
+      if (req.method === "GET" && g) {
+        if (!isSafeRunId(g[1]!)) return json({ error: "bad run id" }, 400);
+        const dir = join(runsDir, g[1]!);
+        const newest = existsSync(dir) ? readdirSync(dir).filter((f) => /^builder\.v\d+\.mjs$/.test(f)).sort().pop() : undefined;
+        if (!newest) return json({ error: "this run has no generator" }, 404);
+        return new Response(Bun.file(join(dir, newest)), { headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" } });
       }
 
       const m = path.match(/^\/api\/runs\/([^/]+)\/events$/);

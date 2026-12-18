@@ -6,6 +6,7 @@ import type {
   Bundle, GeneratorMode, IssueCounts, Json, LlmBackend, LlmRequest, LlmResponse, LoadedRef, ScenarioConfig, Usage, ValidationIssue,
 } from "./types.ts";
 import type { Scenario, Sketch } from "./scenarios.ts";
+import type { BuilderFailure, BuildResult } from "./builder.ts";
 
 /** Everything the pipeline needs from other modules; tests pass fakes. */
 export interface Deps {
@@ -13,6 +14,10 @@ export interface Deps {
   loadScenario(name: string): Promise<Scenario>;
   listScenarios(): Promise<{ name: string; title: string }[]>;
   planPatients(backend: LlmBackend, scenario: Scenario, n: number): AsyncGenerator<Sketch[]>;
+  planPatientsParallel(backend: LlmBackend, scenario: Scenario, n: number): AsyncGenerator<Sketch[]>;
+  writeBuilder(backend: LlmBackend, scenario: Scenario): Promise<string>;
+  repairBuilder(backend: LlmBackend, scenario: Scenario, code: string, failures: BuilderFailure[], total: number): Promise<string>;
+  runBuilder(code: string, palette: Scenario["palette"], sketches: Sketch[]): Promise<Record<string, BuildResult>>;
   generateBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, mode: GeneratorMode): Promise<Bundle>;
   repairBundle(backend: LlmBackend, scenario: Scenario, sketch: Sketch, bundle: Bundle, issues: ValidationIssue[]): Promise<Bundle>;
   normalize(bundle: Bundle, scenario: ScenarioConfig): { bundle: Bundle; fixes: string[] };
@@ -31,13 +36,14 @@ export interface Deps {
 let realDeps: Deps | undefined;
 export async function defaultDeps(): Promise<Deps> {
   if (realDeps) return realDeps;
-  const [sc, llm, pl, ge, re, no, va, ai] = await Promise.all([
+  const [sc, llm, pl, ge, re, no, va, ai, bu] = await Promise.all([
     import("./scenarios.ts"), import("./llm/index.ts"), import("./planner.ts"), import("./generator.ts"),
-    import("./repairer.ts"), import("./normalize.ts"), import("./validator.ts"), import("./aidbox.ts"),
+    import("./repairer.ts"), import("./normalize.ts"), import("./validator.ts"), import("./aidbox.ts"), import("./builder.ts"),
   ]);
   realDeps = {
     selectBackend: () => llm.selectBackend(),
     loadScenario: sc.loadScenario, listScenarios: sc.listScenarios, checkCompleteness: sc.checkCompleteness,
+    planPatientsParallel: pl.planPatientsParallel, writeBuilder: bu.writeBuilder, repairBuilder: bu.repairBuilder, runBuilder: bu.runBuilder,
     planPatients: pl.planPatients, generateBundle: ge.generateBundle, repairBundle: re.repairBundle,
     normalize: no.normalize,
     validateBundle: va.validateBundle, countIssues: va.countIssues, isError: va.isError,
@@ -178,7 +184,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
     catch (e) { throw new Error(`Aidbox refused the scenario's preload: ${msg(e)}`); }
 
     // LLM calls go through the semaphore and the usage log.
-    const sem = new Semaphore(opts.k ?? config.concurrency[backend0.name] ?? 3);
+    const sem = new Semaphore(opts.k ?? (mode === "code" ? config.codeModeConcurrency : config.concurrency[backend0.name]) ?? 3);
     const backend: LlmBackend = {
       name: backend0.name,
       async complete(req: LlmRequest): Promise<LlmResponse> {
@@ -232,18 +238,99 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
       return c;
     }
 
+    type DoneExtra = { stage?: string; reason?: string; link?: string };
+    function finishPatient(pid: string, rounds: number, status: "loaded" | "failed", extra: DoneExtra = {}) {
+      finished.set(pid, rounds);
+      if (status === "loaded") loaded++; else failed++;
+      log.emit({ type: "patient_done", patientId: pid, status, rounds, ...extra });
+      saveSummary(false);
+    }
+
+    async function load(pid: string, rounds: number, bundle: Bundle) {
+      const res = await deps.loadBundle(bundle);
+      if (!res.ok) {
+        write(`${pid}/load-outcome.json`, res.outcome);
+        return finishPatient(pid, rounds, "failed", { stage: "load", reason: res.reason });
+      }
+      loadedList.push({ patientId: pid, refs: res.refs, link: res.patientLink });
+      write("loaded.json", loadedList);
+      finishPatient(pid, rounds, "loaded", { link: res.patientLink });
+    }
+
+    /** Code mode: one LLM-written function builds every patient, and a repair fixes the function, so all patients move together. */
+    async function processCohort(sketches: Sketch[], firstCode: Promise<string>) {
+      const services = new Semaphore(config.serviceConcurrency);
+      const limited = async (f: () => Promise<void>) => { await services.acquire(); try { await f(); } finally { services.release(); } };
+      let code: string;
+      try { code = await firstCode; }
+      catch (e) {
+        if (e instanceof Aborted) return;
+        log.emit({ type: "builder", round: 0, status: "failed", reason: msg(e) });
+        return fail(`Writing the generator failed: ${msg(e)}`);
+      }
+      const lastIssues = new Map<string, ValidationIssue[]>();
+      let todo = sketches;
+      let repairError = "";
+      for (let k = 0; todo.length && !aborted; k++) {
+        writeFileSync(join(dir, `builder.v${k}.mjs`), code);
+        log.emit({ type: "builder", round: k, status: "ready" });
+        const built = await deps.runBuilder(code, scenario.palette, todo);
+        await Promise.all(todo.map((sketch) => limited(async () => {
+          const pid = sketch.id;
+          if (aborted) return;
+          mkdirSync(join(dir, pid), { recursive: true });
+          const empty: Bundle = { resourceType: "Bundle", type: "transaction", entry: [] };
+          try {
+            const r = built[pid]!;
+            let bundle = "bundle" in r ? r.bundle : empty;
+            const broken: ValidationIssue[] = "error" in r ? [{ severity: "error", message: r.error, expression: "build()", messageId: "LOCAL_builder" }] : [];
+            if (k === 0) {
+              write(`${pid}/raw.bundle.json`, bundle);
+              const c = record(pid, "raw", broken.length ? broken : await validateRaw(sketch, bundle), bundle);
+              log.emit({ type: "raw", patientId: pid, errors: c.errors, distinctErrors: c.distinctErrors, warnings: c.warnings });
+            }
+            let issues = broken;
+            if (!broken.length) {
+              const n = deps.normalize(bundle, scenario.config);
+              bundle = n.bundle;
+              log.emit({ type: "normalized", patientId: pid, round: k, fixes: n.fixes });
+              issues = await validate(sketch, bundle);
+            }
+            write(`${pid}/round${k}.bundle.json`, bundle);
+            const c = record(pid, k, issues, bundle);
+            lastIssues.set(pid, issues);
+            log.emit({ type: "round", patientId: pid, round: k, errors: c.errors, distinctErrors: c.distinctErrors, warnings: c.warnings });
+            if (c.errors === 0) await load(pid, k, bundle);
+          } catch (e) {
+            if (isValidatorDown(e)) return fail(`Validator became unreachable: ${msg(e)}`);
+            finishPatient(pid, k, "failed", { stage: "validate", reason: msg(e) });
+          }
+        })));
+        todo = todo.filter((s) => !finished.has(s.id));
+        if (!todo.length || aborted) return;
+        if (k < config.maxRepairs) {
+          log.emit({ type: "builder", round: k + 1, status: "repairing" });
+          try {
+            code = await deps.repairBuilder(backend, scenario, code, todo.map((sketch) => ({ sketch, issues: lastIssues.get(sketch.id)! })), sketches.length);
+            continue;
+          } catch (e) {
+            if (e instanceof Aborted) return;
+            repairError = ` (repairing the generator failed: ${msg(e)})`;
+            log.emit({ type: "builder", round: k + 1, status: "failed", reason: msg(e) });
+          }
+        }
+        for (const s of todo) finishPatient(s.id, k, "failed", { stage: "repair", reason: `${last.get(s.id)!.errors} errors remain after ${k} generator fix${k === 1 ? "" : "es"}${repairError}` });
+        return;
+      }
+    }
+
     async function processPatient(sketch: Sketch) {
       const pid = sketch.id;
       mkdirSync(join(dir, pid), { recursive: true });
       let stage = "generate";
       let rounds = 0;
       let lastRepairError: string | undefined;
-      const done = (status: "loaded" | "failed", extra: { stage?: string; reason?: string; link?: string } = {}) => {
-        finished.set(pid, rounds);
-        if (status === "loaded") loaded++; else failed++;
-        log.emit({ type: "patient_done", patientId: pid, status, rounds, ...extra });
-        saveSummary(false);
-      };
+      const done = (status: "loaded" | "failed", extra: DoneExtra = {}) => finishPatient(pid, rounds, status, extra);
       try {
         check();
         const generated = await deps.generateBundle(backend, scenario, sketch, mode);
@@ -292,14 +379,7 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
         stage = "load";
         check();
-        const res = await deps.loadBundle(bundle);
-        if (!res.ok) {
-          write(`${pid}/load-outcome.json`, res.outcome);
-          return done("failed", { stage: "load", reason: res.reason });
-        }
-        loadedList.push({ patientId: pid, refs: res.refs, link: res.patientLink });
-        write("loaded.json", loadedList);
-        done("loaded", { link: res.patientLink });
+        await load(pid, rounds, bundle);
       } catch (e) {
         if (e instanceof Aborted) return; // the run is already failed; leave the patient unfinished
         if (isValidatorDown(e)) return fail(`Validator became unreachable: ${msg(e)}`);
@@ -309,18 +389,27 @@ async function execute(opts: StartOpts, log: RunLog, dir: string): Promise<Summa
 
     // Plan, starting each chunk's patients as soon as it arrives.
     const running: Promise<void>[] = [];
+    // The function depends only on the sketch schema, so it's written while the patients are planned.
+    let firstCode: Promise<string> | undefined;
+    if (mode === "code") {
+      log.emit({ type: "builder", round: 0, status: "writing" });
+      firstCode = deps.writeBuilder(backend, scenario);
+      firstCode.catch(() => {}); // handled in processCohort
+    }
+    const plan = (b: LlmBackend, s: Scenario, n: number) => (mode === "code" ? deps.planPatientsParallel(b, s, n) : deps.planPatients(b, s, n));
     let planError: string | undefined;
     try {
-      for await (const chunk of deps.planPatients(backend, scenario, opts.n)) {
+      for await (const chunk of plan(backend, scenario, opts.n)) {
         if (aborted) break;
         sketches.push(...chunk);
         write("plan.json", sketches);
         log.emit({ type: "plan_ready", patients: chunk.map((s) => ({ id: s.id, name: nameOf(s) })) });
-        for (const s of chunk) running.push(processPatient(s));
+        if (!firstCode) for (const s of chunk) running.push(processPatient(s));
       }
     } catch (e) {
       if (!(e instanceof Aborted)) planError = msg(e); // patients already planned still finish
     }
+    if (firstCode && sketches.length) running.push(processCohort(sketches.sort((a, b) => a.id.localeCompare(b.id)), firstCode));
     await Promise.all(running);
     if (planError) fail(`Planning failed after ${sketches.length} of ${opts.n} patients: ${planError}`);
     if (!failReason && sketches.length === 0) fail("The planner returned no patients");
